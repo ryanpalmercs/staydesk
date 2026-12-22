@@ -10,6 +10,7 @@ import { displayPercent, formatPercent, parsePercent } from "../utils/percent"
 import { getPosDevices, pairPosDevice, unpairPosDevice } from "../api/posDeviceApi"
 import { syncBacklogFolios } from "../api/reservationApi"
 import { getQuickBooksStatus, startQuickBooksConnect, disconnectQuickBooks } from "../api/quickbooksApi"
+import { useFeatureFlags } from "../hooks/useFeatureFlags"
 import { getAllExtras, createExtra, updateExtra, deleteExtra } from "../api/extrasApi"
 import { useAuth } from "../contexts/AuthContext"
 
@@ -160,6 +161,7 @@ function SettingsPage() {
     const [sifelyForm, setSifelyForm] = useState({ account: '', password: '', clientId: '', clientSecret: '' })
     const [sifelyError, setSifelyError] = useState(null)
     const [sifelyConnecting, setSifelyConnecting] = useState(false)
+    const { flags } = useFeatureFlags()
     const [qbLoading, setQbLoading] = useState(true)
     const [qbConnected, setQbConnected] = useState(false)
     const [qbRealmId, setQbRealmId] = useState(null)
@@ -234,13 +236,19 @@ function SettingsPage() {
         })
         getPosDevices().then(res => setPosDevices(res.data ?? []))
         getRateOverrides().then(res => setRateOverrides(res.data ?? []))
-        getQuickBooksSettings()
         getAllExtras().then(res => {
             const data = res.data ?? []
             setAddOns(data)
             originalAddOns.current = data
         })
     }, [])
+
+    // QuickBooks is only asked about while QuickBooks payroll is turned on.
+    useEffect(() => {
+        if (flags.quickBooksPayrollEnabled) {
+            getQuickBooksSettings()
+        }
+    }, [flags.quickBooksPayrollEnabled])
 
     useEffect(() => {
         const params = new URLSearchParams(window.location.search)
@@ -898,6 +906,7 @@ function SettingsPage() {
                     )}
                 </div>
 
+                {flags.quickBooksPayrollEnabled && (
                 <div className="feat-card">
                     <h3>QuickBooks Payroll</h3>
                     <p>Connect QuickBooks Online to sync employee hours each pay period.</p>
@@ -926,6 +935,7 @@ function SettingsPage() {
                         </button>
                     )}
                 </div>
+                )}
 
                 {isSystemAdmin && (
                     <div className="feat-card">

@@ -25,7 +25,8 @@ import GuestsPage from './pages/GuestsPage'
 import PrivacyPolicyPage from './pages/PrivacyPolicy'
 import SmsTermsPage from './pages/SmsTermsPage'
 import TermsOfServicePage from './pages/TermsOfServicePage'
-import WelcomePage from './pages/WelcomePage'
+import WelcomeGate from './components/WelcomeGate'
+import FeatureRoute from './components/FeatureRoute'
 import BookingPage from './pages/BookingPage'
 import RemoteCheckInPage from './pages/RemoteCheckInPage'
 import PendingIncidentChargesPage from './pages/PendingIncidentChargesPage'
@@ -98,11 +99,11 @@ export default function App() {
                                 <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
                                 <Route path="/sms-terms" element={<SmsTermsPage />} />
                                 <Route path="/terms" element={<TermsOfServicePage />} />
-                                <Route path="/welcome" element={<WelcomePage />} />
-                                <Route path="/book" element={<BookingPage />} />
-                                <Route path="/remote-check-in/:token" element={<RemoteCheckInPage />} />
+                                <Route path="/welcome" element={<WelcomeGate />} />
+                                <Route path="/book" element={<FeatureRoute flag="onlineBookingEnabled"><BookingPage /></FeatureRoute>} />
+                                <Route path="/remote-check-in/:token" element={<FeatureRoute flag="remoteCheckInEnabled"><RemoteCheckInPage /></FeatureRoute>} />
                                 {isMarketingHost ? (
-                                    <Route path="/" element={<WelcomePage />} />
+                                    <Route path="/" element={<WelcomeGate />} />
                                 ) : (
                                     <>
                                         <Route element={<ProtectedRoute />}>
@@ -119,7 +120,7 @@ export default function App() {
                                         <Route element={<ProtectedRoute allowedRoles={['HOUSEKEEPING', 'ADMIN', 'MANAGER']} />}>
                                             <Route element={<Layout />}>
                                                 <Route path="/housekeeping" element={<HousekeepingDashboardPage />} />
-                                                <Route path="/inventory" element={<InventoryPage />} />
+                                                <Route path="/inventory" element={<FeatureRoute flag="inventoryEnabled"><InventoryPage /></FeatureRoute>} />
                                             </Route>
                                         </Route>
                                         <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>

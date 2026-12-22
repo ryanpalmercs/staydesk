@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useFeatureFlags } from "../hooks/useFeatureFlags"
 import { NavLink, Outlet } from 'react-router-dom'
 import { Clock, BedDouble, CalendarDays, DollarSign, LogOut, LayoutDashboard, Menu, Settings, Users, UserSearch, BarChart2, Wrench, User, ClipboardList, Calendar, Sparkles, Package } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
@@ -8,6 +9,7 @@ import './Layout.css'
 
 export default function Layout() {
     const { role, signOut, user, displayName } = useAuth()
+    const { flags } = useFeatureFlags()
     const [drawerOpen, setDrawerOpen] = useState(false)
 
     const closeDrawer = () => setDrawerOpen(false)
@@ -18,14 +20,14 @@ export default function Layout() {
     const showReservations = ['ADMIN', 'MANAGER', 'FRONT_DESK'].includes(role)
     const showIncidentCharges = ['ADMIN', 'MANAGER'].includes(role)
     const showHousekeeping = ['ADMIN', 'MANAGER'].includes(role)
-    const showInventory = ['ADMIN', 'MANAGER', 'HOUSEKEEPING'].includes(role)
+    const showInventory = flags.inventoryEnabled && ['ADMIN', 'MANAGER', 'HOUSEKEEPING'].includes(role)
     const showTimesheet = !adminOnly
 
     return (
         <div className="layout">
 
             {showReservations && <DoorAccessToast />}
-            {['ADMIN', 'MANAGER'].includes(role) && <LowStockToast />}
+            {flags.inventoryEnabled && ['ADMIN', 'MANAGER'].includes(role) && <LowStockToast />}
 
             {/* Mobile top bar — hidden on desktop */}
             <div className="mobile-topbar">

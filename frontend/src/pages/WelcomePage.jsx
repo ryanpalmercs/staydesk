@@ -44,7 +44,9 @@ const FAQS = [
 
 const DIRECTIONS_URL = 'https://www.google.com/maps/search/?api=1&query=Martin+House+Motel+Brookfield+Missouri+64628'
 
-export default function WelcomePage() {
+// The redesigned public Welcome page (WELCOME_PAGE_ENABLED). Its booking buttons and search only
+// appear while online booking is on; otherwise guests are pointed to the phone.
+export default function WelcomePage({ onlineBookingEnabled = false }) {
     const [lightboxIndex, setLightboxIndex] = useState(null)
     const [roomTypes, setRoomTypes] = useState([])
     const [nightlyRate, setNightlyRate] = useState(null)
@@ -84,7 +86,11 @@ export default function WelcomePage() {
         <div className="min-h-screen bg-cream">
             <div className="flex items-center justify-between px-6 py-4 bg-warm-white border-b border-tan">
                 <span className="welcome-title !text-black !text-xl !mb-0" style={{ fontFamily: "'DM Serif Display', serif" }}>Martin House Motel</span>
-                <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-primary !w-auto !px-5 !py-2 text-sm">Check availability</a>
+                {onlineBookingEnabled ? (
+                    <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-primary !w-auto !px-5 !py-2 text-sm">Check availability</a>
+                ) : (
+                    <a href="tel:+16602587257" className="btn-primary !w-auto !px-5 !py-2 text-sm">Call (660) 258-7257</a>
+                )}
             </div>
 
             <div className="relative overflow-hidden">
@@ -99,14 +105,16 @@ export default function WelcomePage() {
                         clean, comfortable rooms and genuinely friendly welcome.
                     </p>
                     <p className="text-sm">
-                        <a href="tel:+16602587257" className="text-cream underline">Or call (660) 258-7257</a>
+                        <a href="tel:+16602587257" className="text-cream underline">{onlineBookingEnabled ? 'Or call' : 'Call to book:'} (660) 258-7257</a>
                     </p>
                 </div>
             </div>
 
-            <div className="max-w-3xl mx-auto px-6 -mt-8 sm:-mt-10 relative z-10">
-                <BookingSearchWidget />
-            </div>
+            {onlineBookingEnabled && (
+                <div className="max-w-3xl mx-auto px-6 -mt-8 sm:-mt-10 relative z-10">
+                    <BookingSearchWidget />
+                </div>
+            )}
 
             <div className="max-w-5xl mx-auto px-6 py-14">
                 <section className="mb-12 grid sm:grid-cols-2 gap-10">
@@ -170,22 +178,26 @@ export default function WelcomePage() {
                                         )}
                                     </div>
                                     {nightlyRate && <p className="text-sm font-medium mt-2">{displayPrice(nightlyRate.amount)} / night</p>}
-                                    <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-secondary !w-auto mt-4 self-start">
-                                        Check availability
-                                    </a>
+                                    {onlineBookingEnabled && (
+                                        <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-secondary !w-auto mt-4 self-start">
+                                            Check availability
+                                        </a>
+                                    )}
                                 </div>
                             ))}
                         </div>
                     </section>
                 )}
 
-                <section className="mb-12 bg-black rounded-lg p-8 sm:p-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
-                    <div>
-                        <h2 className="welcome-title !text-2xl !mb-2">Ready to book your stay?</h2>
-                        <p className="text-cream/75 text-sm">Check real-time availability and book online in a couple of minutes.</p>
-                    </div>
-                    <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-primary !w-auto !bg-cream !text-black flex-shrink-0 text-center">Check availability</a>
-                </section>
+                {onlineBookingEnabled && (
+                    <section className="mb-12 bg-black rounded-lg p-8 sm:p-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
+                        <div>
+                            <h2 className="welcome-title !text-2xl !mb-2">Ready to book your stay?</h2>
+                            <p className="text-cream/75 text-sm">Check real-time availability and book online in a couple of minutes.</p>
+                        </div>
+                        <a href="/book" target="_blank" rel="noopener noreferrer" className="btn-primary !w-auto !bg-cream !text-black flex-shrink-0 text-center">Check availability</a>
+                    </section>
+                )}
 
                 <section className="mb-12">
                     <p className="section-eyebrow">Good to know</p>
