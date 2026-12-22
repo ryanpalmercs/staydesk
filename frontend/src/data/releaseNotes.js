@@ -10,6 +10,47 @@
 // deploy.
 export const releaseNotes = [
     {
+        id: 14,
+        title: "What's New",
+        version: 'v1.8.5',
+        date: '2026-11-13',
+        notes: [
+            "Check-in now double-checks the stay's charges against any active rate override before the card or terminal is charged, so a mismatch gets caught and corrected right there instead of after the fact."
+        ]
+    },
+    {
+        id: 13,
+        title: "What's New",
+        version: 'v1.8.4',
+        date: '2026-11-13',
+        notes: [
+            "Fixed a bug where creating, changing, or removing a rate override (surge pricing) didn't correct charges already posted on reservations it affects — the first night of an already-checked-in stay could stay priced at the old rate indefinitely."
+        ]
+    },
+    {
+        id: 12,
+        title: "What's New",
+        version: 'v1.8.3',
+        date: '2026-11-07',
+        notes: [
+            "Fixed a bug where moving a confirmed (not yet checked-in) reservation to a different room type or room could show no rooms available anywhere, even when rooms were actually free for the reservation's dates."
+        ]
+    },
+    {
+        id: 11,
+        title: "What's New",
+        version: 'v1.8.2',
+        date: '2026-11-02',
+        notes: [
+            'Fixed walk-in/terminal payment settlement and no-show refund amounts so they use the same pricing rules as everywhere else — guest discounts, surge pricing, and correct tiering for longer stays.',
+            'Fixed a bug where editing a guest\'s contact information could silently clear their regular-guest or legacy pricing status.',
+            'Added the ability for the system to automatically correct a reservation\'s room charges with an itemized adjustment, instead of needing a manual fix.',
+            'Fixed a bug where editing a reservation\'s guest count, rate type, or dates — or extending a stay into a longer pricing tier — could leave already-charged nights priced incorrectly. Charges are now corrected automatically.',
+            'Fixed a bug where changing a guest\'s special pricing status didn\'t update room charges already posted to their current stay.',
+            'Fixed a bug where some no-show reservations weren\'t being automatically detected or handled, depending on how they were booked.'
+        ]
+    },
+    {
         id: 10,
         title: "What's New",
         version: 'v1.8.1',
