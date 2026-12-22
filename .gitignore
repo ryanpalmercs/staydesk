@@ -28,3 +28,9 @@ Thumbs.db
 .gradle/
 build/
 !**/gradle/wrapper/gradle-wrapper.jar
+
+# Playwright smoke tests
+.env.*.local
+frontend/e2e/.auth/
+frontend/test-results/
+frontend/playwright-report/
