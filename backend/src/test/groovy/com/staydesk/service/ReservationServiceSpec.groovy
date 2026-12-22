@@ -35,6 +35,7 @@ import com.staydesk.model.PropertySetting
 import com.staydesk.exception.ManagerApprovalDeniedException
 import com.staydesk.payment.PaymentSource
 import com.staydesk.payment.PaymentSourceResolver
+import com.staydesk.exception.ApprovalRequiredException
 import spock.lang.Specification
 import spock.lang.Subject
 import spock.lang.Unroll
@@ -415,7 +416,8 @@ class ReservationServiceSpec extends Specification {
         reservationService.updateReservation(1, incoming)
 
         then:
-        thrown(InvalidReservationException)
+        def e = thrown(InvalidReservationException)
+        e.message == "A checked-in guest's check-in date can't change."
         0 * reservationRepository.save(_)
         0 * stayCharges._
     }
@@ -1183,7 +1185,7 @@ class ReservationServiceSpec extends Specification {
         result.total().compareTo(BigDecimal.valueOf(210)) == 0
     }
 
-    def "updateReservation won't shorten a checked-in stay; leaving early goes through checkout"() {
+    def "updateReservation asks for a manager before shortening a checked-in stay"() {
         given:
         reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN))
         def incoming = stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CHECKED_IN)
@@ -1192,12 +1194,13 @@ class ReservationServiceSpec extends Specification {
         reservationService.updateReservation(1, incoming)
 
         then:
-        thrown(InvalidReservationException)
+        def e = thrown(ApprovalRequiredException)
+        e.message.contains("manager")
         0 * reservationRepository.save(_)
         0 * stayCharges._
     }
 
-    def "updateReservation won't shorten a paid booking; that needs a manager"() {
+    def "updateReservation asks for a manager before shortening a paid booking"() {
         given:
         reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE))
         paymentService.isRoomPaymentSettled(9) >> true
@@ -1206,7 +1209,7 @@ class ReservationServiceSpec extends Specification {
         reservationService.updateReservation(1, stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CONFIRMED))
 
         then:
-        thrown(InvalidReservationException)
+        thrown(ApprovalRequiredException)
         0 * reservationRepository.save(_)
     }
 
@@ -1272,7 +1275,7 @@ class ReservationServiceSpec extends Specification {
         saved.guestCount() == 1
     }
 
-    def "a price-lowering edit to a paid stay changes nothing without a valid approval"() {
+    def "a price-lowering edit to a paid stay asks for a manager when no approval was given"() {
         given:
         def folio = openFolio(BigDecimal.valueOf(300))
         def existing = stubEditable(2, true, folio)
@@ -1281,7 +1284,24 @@ class ReservationServiceSpec extends Specification {
         reservationService.updateReservation(1, withGuests(existing, 1), FRONT_DESK, null, null)
 
         then:
-        1 * managerApprovalService.approve(FRONT_DESK, null, null) >> { throw new ManagerApprovalDeniedException() }
+        def e = thrown(ApprovalRequiredException)
+        e.message.contains("lowers what the guest paid")
+        0 * managerApprovalService._
+        0 * reservationRepository.save(_)
+        0 * stayCharges._
+        0 * paymentService.refundReservationShare(*_)
+    }
+
+    def "a price-lowering edit to a paid stay changes nothing when the manager approval is refused"() {
+        given:
+        def folio = openFolio(BigDecimal.valueOf(300))
+        def existing = stubEditable(2, true, folio)
+
+        when:
+        reservationService.updateReservation(1, withGuests(existing, 1), FRONT_DESK, "manager1", "9999")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "9999") >> { throw new ManagerApprovalDeniedException() }
         thrown(ManagerApprovalDeniedException)
         0 * reservationRepository.save(_)
         0 * stayCharges._

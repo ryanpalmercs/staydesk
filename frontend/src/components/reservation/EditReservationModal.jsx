@@ -1,14 +1,19 @@
 import { useEffect, useState } from "react"
-import { updateReservation } from "../../api/reservationApi"
+import { shortenStay, updateReservation } from "../../api/reservationApi"
 import { getRoom } from "../../api/roomApi"
 import { addFolioItem, getFolioByReservationId } from "../../api/folioApi"
 import { formatGuestName } from "../../utils/guestName"
 import Modal from "../Modal"
 import MoveRoomModal from "../MoveRoomModal"
 import GuestStep from "./GuestStep"
+import ManagerApprovalPrompt from "./ManagerApprovalPrompt"
 import ExtrasPicker from "./ExtrasPicker"
 import StayDetailsFields, { roomTypeLabel } from "./StayDetailsFields"
 import { serverMessage, useReservationData, useStayEstimate } from "./useReservationData"
+
+function nights(checkInDate, checkOutDate) {
+    return Math.round((new Date(`${checkOutDate}T00:00:00`) - new Date(`${checkInDate}T00:00:00`)) / 86400000)
+}
 
 function initialForm(reservation) {
     return {
@@ -37,6 +42,7 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
     const [dateLeftInset, setDateLeftInset] = useState(0)
     const [error, setError] = useState(null)
     const [saving, setSaving] = useState(false)
+    const [approvalReason, setApprovalReason] = useState(null)
 
     useEffect(() => {
         if (reservation.roomId != null) {
@@ -83,22 +89,52 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
 
         setSaving(true)
         try {
-            await updateReservation(reservation.id, {
-                guestId: Number(form.guestId),
-                roomTypeId: Number(form.roomTypeId),
-                checkInDate: form.checkInDate,
-                checkOutDate: form.checkOutDate,
-                guestCount,
-                // Not editable here, so it goes back unchanged rather than being cleared.
-                specialRequests: reservation.specialRequests ?? null
-            })
+            await updateReservation(reservation.id, stayFacts())
             onSaved()
         } catch (err) {
-            setError(serverMessage(err, err.response?.status === 400
-                ? 'No room of this type is available for the selected dates.'
-                : 'Something went wrong.'))
+            if (err.response?.status === 428) {
+                // Allowed, but only with a manager: ask for one and try again.
+                setApprovalReason(serverMessage(err, "This change needs a manager's approval."))
+                setStep('approval')
+            } else {
+                setError(serverMessage(err, err.response?.status === 400
+                    ? 'No room of this type is available for the selected dates.'
+                    : 'Something went wrong.'))
+            }
         }
         setSaving(false)
+    }
+
+    function stayFacts(approval = {}) {
+        return {
+            guestId: Number(form.guestId),
+            roomTypeId: Number(form.roomTypeId),
+            checkInDate: form.checkInDate,
+            checkOutDate: form.checkOutDate,
+            guestCount,
+            // Not editable here, so it goes back unchanged rather than being cleared.
+            specialRequests: reservation.specialRequests ?? null,
+            ...approval
+        }
+    }
+
+    // A shorter stay (same check-in) goes through Shorten, which refunds the removed nights; any
+    // other changes are then saved under the same approval. Anything else is re-sent with it.
+    async function handleApprove(approverUsername, approverPin) {
+        const shortening = form.checkInDate === initial.checkInDate
+            && nights(form.checkInDate, form.checkOutDate) < nights(initial.checkInDate, initial.checkOutDate)
+
+        if (shortening) {
+            await shortenStay(reservation.id, form.checkOutDate, approverUsername, approverPin)
+            const otherChanges = form.guestId !== initial.guestId || form.adults !== initial.adults || form.children !== initial.children
+            if (otherChanges) {
+                await updateReservation(reservation.id, stayFacts({ approverUsername, approverPin }))
+            }
+        } else {
+            await updateReservation(reservation.id, stayFacts({ approverUsername, approverPin }))
+        }
+
+        onSaved()
     }
 
     // Change Room is its own action, not part of this form's save: it closes the edit on success
@@ -120,6 +156,14 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
                     onChosen={guestId => { setForm(f => ({ ...f, guestId })); setStep('form') }}
                     onExit={() => setStep('form')}
                     onCancel={onClose}
+                />
+            )}
+
+            {step === 'approval' && (
+                <ManagerApprovalPrompt
+                    reason={approvalReason}
+                    onApprove={handleApprove}
+                    onCancel={() => setStep('form')}
                 />
             )}
 

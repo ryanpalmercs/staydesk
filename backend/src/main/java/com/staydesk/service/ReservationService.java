@@ -1,5 +1,6 @@
 package com.staydesk.service;
 
+import com.staydesk.exception.ApprovalRequiredException;
 import com.staydesk.exception.DateConflictException;
 import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
@@ -364,10 +365,12 @@ public class ReservationService {
         }
 
         // A checked-in guest's check-in date and room type are locked (Move Room changes rooms).
-        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN
-                && (!changes.checkInDate().equals(existing.checkInDate())
-                    || !Objects.equals(changes.roomTypeId(), existing.roomTypeId()))) {
-            throw new InvalidReservationException();
+        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN && !changes.checkInDate().equals(existing.checkInDate())) {
+            throw new InvalidReservationException("A checked-in guest's check-in date can't change.");
+        }
+
+        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN && !Objects.equals(changes.roomTypeId(), existing.roomTypeId())) {
+            throw new InvalidReservationException("Use Change Room to move a checked-in guest.");
         }
 
         // Shortening a stay that's checked in or already paid would quietly drop money. It goes
@@ -379,7 +382,10 @@ public class ReservationService {
         boolean paid = paymentService.isRoomPaymentSettled(existing.folioId());
 
         if (shortening && (existing.status() == Reservation.ReservationStatus.CHECKED_IN || paid)) {
-            throw new InvalidReservationException();
+            if (!changes.checkInDate().equals(existing.checkInDate())) {
+                throw new InvalidReservationException("To shorten a paid stay, move the checkout date instead of the check-in date.");
+            }
+            throw new ApprovalRequiredException("Shortening this stay needs a manager's approval. The removed nights are refunded.");
         }
 
         StayQuote quote = quote(changes.checkInDate(), changes.checkOutDate(), changes.guestCount(), changes.roomTypeId(),
@@ -410,6 +416,10 @@ public class ReservationService {
         ManagerApprovalService.ManagerApproval approval = null;
 
         if (paid && priceDrop.signum() > 0) {
+            if (approverUsername == null || approverUsername.isBlank()) {
+                throw new ApprovalRequiredException("This change lowers what the guest paid, so it needs a manager's approval. "
+                        + "The difference is refunded.");
+            }
             approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
         }
 

@@ -17,6 +17,11 @@ export function updateReservation(id, reservation) {
     return api.put(`/reservations/${id}`, reservation)
 }
 
+// Corrects a stay booked too long by mistake. Needs a manager; the removed nights are refunded.
+export function shortenStay(id, checkOutDate, approverUsername, approverPin) {
+    return api.post(`/reservations/${id}/shorten`, { checkOutDate, approverUsername, approverPin })
+}
+
 export function deleteReservation(id) {
     return api.delete(`/reservations/${id}`)
 }

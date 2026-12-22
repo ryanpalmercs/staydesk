@@ -98,6 +98,11 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());
     }
 
+    @ExceptionHandler(ApprovalRequiredException.class)
+    public ResponseEntity<String> handleApprovalRequiredException(ApprovalRequiredException ex) {
+        return ResponseEntity.status(HttpStatus.PRECONDITION_REQUIRED).body(ex.getMessage());
+    }
+
     @ExceptionHandler(ManagerApprovalDeniedException.class)
     public ResponseEntity<String> handleManagerApprovalDeniedException(ManagerApprovalDeniedException ex) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ex.getMessage());
