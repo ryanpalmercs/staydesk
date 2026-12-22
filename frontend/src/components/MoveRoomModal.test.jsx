@@ -97,4 +97,42 @@ describe('MoveRoomModal', () => {
 
         expect(await screen.findByText('That room is no longer available.')).toBeInTheDocument()
     })
+
+    it('shows the server\'s reason when a move is refused', async () => {
+        const user = userEvent.setup()
+        moveRoom.mockRejectedValue({ response: { status: 409, data: 'Room 5 is marked for maintenance.' } })
+        const reservation = { id: 1, roomTypeId: 1, roomId: 11, checkOutDate: '2026-09-26', status: 'CHECKED_IN' }
+        render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
+
+        const roomSelects = await screen.findAllByRole('combobox')
+        await user.selectOptions(roomSelects[1], '10')
+        await user.click(screen.getByRole('button', { name: 'Move Room' }))
+
+        expect(await screen.findByText('Room 5 is marked for maintenance.')).toBeInTheDocument()
+    })
+
+    it('says the room list failed to load instead of claiming no rooms are free', async () => {
+        getAvailableRooms.mockRejectedValue({ response: { status: 500 } })
+        const reservation = { id: 1, roomTypeId: 1, roomId: 11, checkOutDate: '2026-09-26', status: 'CHECKED_IN' }
+        render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
+
+        expect(await screen.findByText('Couldn\'t load available rooms. Try again.')).toBeInTheDocument()
+        expect(screen.queryByText(/No other rooms of this type/)).not.toBeInTheDocument()
+    })
+
+    it('suggests another room type when none of this type are free', async () => {
+        getAvailableRooms.mockResolvedValue({ data: [] })
+        const reservation = { id: 1, roomTypeId: 1, roomId: 11, checkOutDate: '2026-09-26', status: 'CHECKED_IN' }
+        render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
+
+        expect(await screen.findByText(/Try a different room type above/)).toBeInTheDocument()
+    })
+
+    it('checks only tonight for a guest still here past their checkout date', async () => {
+        const reservation = { id: 1, roomTypeId: 1, roomId: 11, checkInDate: '2026-09-01', checkOutDate: '2026-09-15', status: 'CHECKED_IN' }
+        render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
+
+        await screen.findByRole('button', { name: 'Move Room' })
+        expect(getAvailableRooms).toHaveBeenCalledWith(1, '2026-09-21', '2026-09-22')
+    })
 })

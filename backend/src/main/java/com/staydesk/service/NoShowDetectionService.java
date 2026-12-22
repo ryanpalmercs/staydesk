@@ -1,5 +1,6 @@
 package com.staydesk.service;
 
+import com.staydesk.reservation.ReservationLifecycle;
 import com.staydesk.model.Reservation;
 import com.staydesk.repository.ReservationRepository;
 import org.slf4j.Logger;
@@ -18,11 +19,11 @@ public class NoShowDetectionService {
     private static final ZoneId PROPERTY_ZONE = ZoneId.of("America/Chicago");
 
     private final ReservationRepository reservationRepository;
-    private final ReservationService reservationService;
+    private final ReservationLifecycle reservationLifecycle;
 
-    public NoShowDetectionService(ReservationRepository reservationRepository, ReservationService reservationService) {
+    public NoShowDetectionService(ReservationRepository reservationRepository, ReservationLifecycle reservationLifecycle) {
         this.reservationRepository = reservationRepository;
-        this.reservationService = reservationService;
+        this.reservationLifecycle = reservationLifecycle;
     }
 
     @Scheduled(cron = "0 15 0 * * *", zone = "America/Chicago")
@@ -32,7 +33,7 @@ public class NoShowDetectionService {
 
         for (Reservation reservation : candidates) {
             try {
-                reservationService.markNoShow(reservation.id());
+                reservationLifecycle.markNoShow(reservation.id());
                 marked++;
             } catch (Exception e) {
                 LOGGER.error("Failed to mark reservation {} as no-show", reservation.id(), e);

@@ -24,10 +24,9 @@ public interface ReservationRepository extends ListCrudRepository<Reservation, I
     @Query("SELECT * FROM reservations WHERE status = 'CONFIRMED' AND channel IN ('PHONE', 'ONLINE') AND check_in_date <= :date")
     List<Reservation> findDueForRemoteCheckInLink(@Param("date") LocalDate date);
 
-    // Candidates whose room-charge reconciliation may need to change after a rate override for
-    // this rateType/guestCount is created, updated, or deleted over [startDate, endDate) -
-    // reconcileRoomCharges() itself is a no-op for anything CANCELLED/CHECKED_OUT/NO_SHOW or with
-    // nothing posted yet, so this only needs to narrow down to plausible candidates, not be exact.
+    // Reservations whose price may change when a rate override for this rateType/guestCount is
+    // created, updated, or deleted over [startDate, endDate). StayCharges.repriceIfActive skips any
+    // that can't change, so this only needs to narrow down candidates, not be exact.
     @Query("""
             SELECT * FROM reservations
             WHERE rate_type = :rateType AND guest_count = :guestCount
@@ -53,6 +52,10 @@ public interface ReservationRepository extends ListCrudRepository<Reservation, I
     @Modifying
     @Query("UPDATE reservations SET status = 'CHECKED_IN', checked_in_at = now() WHERE id = :id")
     void updateReservationStatusToCheckedIn(@Param("id") Integer id);
+
+    @Modifying
+    @Query("UPDATE reservations SET check_out_date = :checkOutDate, updated_at = now() WHERE id = :id")
+    void updateCheckOutDate(@Param("id") Integer id, @Param("checkOutDate") LocalDate checkOutDate);
 
     @Modifying
     @Query("UPDATE reservations SET status = 'CHECKED_OUT', checked_out_at = now() WHERE id = :id")

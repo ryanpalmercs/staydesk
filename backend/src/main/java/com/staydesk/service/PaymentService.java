@@ -1,10 +1,8 @@
 package com.staydesk.service;
 
-import com.staydesk.exception.CardPresentRecordOnlyDisabledException;
 import com.staydesk.exception.FolioPaymentNotFoundException;
 import com.staydesk.exception.NoReusableCredentialException;
 import com.staydesk.exception.PaymentDeclinedException;
-import com.staydesk.exception.PosDeviceNotFoundException;
 import com.staydesk.model.Folio;
 import com.staydesk.model.FolioPayment;
 import com.staydesk.model.FolioPayment.PaymentKind;
@@ -16,9 +14,10 @@ import com.staydesk.payment.CaptureResult;
 import com.staydesk.payment.PaymentProvider;
 import com.staydesk.payment.RefundResult;
 import com.staydesk.payment.VoidResult;
+import com.staydesk.payment.PaymentSource;
+import com.staydesk.payment.PaymentSourceResolver;
 import com.staydesk.provider.ProviderFactory;
 import com.staydesk.repository.FolioPaymentRepository;
-import com.staydesk.repository.PosDeviceRepository;
 import com.staydesk.repository.ReusablePaymentCredentialRepository;
 import com.staydesk.repository.TerminalTransactionRepository;
 import org.slf4j.Logger;
@@ -40,7 +39,7 @@ public class PaymentService {
     private final PropertySettingsService propertySettingsService;
     private final PaymentCredentialService paymentCredentialService;
     private final ReusablePaymentCredentialRepository reusablePaymentCredentialRepository;
-    private final PosDeviceRepository posDeviceRepository;
+    private final PaymentSourceResolver paymentSourceResolver;
     private final TerminalTransactionRepository terminalTransactionRepository;
 
     public PaymentService(ProviderFactory providerFactory,
@@ -48,14 +47,14 @@ public class PaymentService {
                           PropertySettingsService propertySettingsService,
                           PaymentCredentialService paymentCredentialService,
                           ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
-                          PosDeviceRepository posDeviceRepository,
+                          PaymentSourceResolver paymentSourceResolver,
                           TerminalTransactionRepository terminalTransactionRepository) {
         this.providerFactory = providerFactory;
         this.folioPaymentRepository = folioPaymentRepository;
         this.propertySettingsService = propertySettingsService;
         this.paymentCredentialService = paymentCredentialService;
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
-        this.posDeviceRepository = posDeviceRepository;
+        this.paymentSourceResolver = paymentSourceResolver;
         this.terminalTransactionRepository = terminalTransactionRepository;
     }
 
@@ -108,19 +107,9 @@ public class PaymentService {
      * per-transaction terminal/record-only fallback available everywhere else.
      */
     public void addCardOnFileTerminal(Folio folio, int reservationId, Integer posDeviceId, String customerEmail) {
-        String paymentMethodToken;
+        PaymentSourceResolver.ResolvedPayment terminal = paymentSourceResolver.resolve(new PaymentSource.Terminal(posDeviceId));
 
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
-        }
-
-        createIncidentalHold(folio, reservationId, providerFactory.getCardPresentProviderName(), paymentMethodToken, customerEmail);
+        createIncidentalHold(folio, reservationId, terminal.providerName(), terminal.token(), customerEmail);
     }
 
     public void cancelOpenHolds(Folio folio) {
@@ -131,6 +120,35 @@ public class PaymentService {
                 refundPayment(payment);
             }
         });
+    }
+
+    /**
+     * Voids any authorization holds still open on the folio and leaves captured payments alone.
+     * Unlike {@link #cancelOpenHolds}, it never refunds money already collected, so the refund
+     * policy decides refunds and this only lets go of holds.
+     */
+    public void releaseHolds(Folio folio) {
+        folioPaymentRepository.findByFolioId(folio.id()).stream()
+                              .filter(payment -> payment.status() == PaymentStatus.REQUIRES_CAPTURE)
+                              .forEach(this::cancelHold);
+    }
+
+    /**
+     * Closes the incidentals entries that record-only check-in creates. They hold no money (the
+     * card was run on a standalone terminal), and capture skips them, so without this they sat in
+     * REQUIRES_CAPTURE forever. Never calls a provider.
+     */
+    public void closeRecordOnlyHolds(Folio folio) {
+        LocalDateTime now = LocalDateTime.now();
+
+        folioPaymentRepository.findByFolioId(folio.id()).stream()
+                              .filter(payment -> payment.kind() == PaymentKind.INCIDENTALS)
+                              .filter(payment -> payment.status() == PaymentStatus.REQUIRES_CAPTURE)
+                              .filter(payment -> !isReal(payment))
+                              .forEach(payment -> folioPaymentRepository.save(new FolioPayment(payment.id(), payment.folioId(),
+                                      payment.reservationId(), payment.kind(), payment.provider(), payment.stripePaymentIntentId(),
+                                      payment.cardLast4(), PaymentStatus.CANCELED, payment.authorizedAmount(), BigDecimal.ZERO, null,
+                                      payment.createdAt(), now)));
     }
 
     private FolioPayment refundPayment(FolioPayment payment) {
@@ -448,19 +466,9 @@ public class PaymentService {
      */
     public FolioPayment chargeExtraTerminal(Folio folio, BigDecimal amount, String description, Integer posDeviceId,
                                             String customerEmail) {
-        String paymentMethodToken;
+        PaymentSourceResolver.ResolvedPayment terminal = paymentSourceResolver.resolve(new PaymentSource.Terminal(posDeviceId));
 
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
-        }
-
-        return chargeCardPresent(folio, amount, providerFactory.getCardPresentProviderName(), paymentMethodToken, description, customerEmail);
+        return chargeCardPresent(folio, amount, terminal.providerName(), terminal.token(), description, customerEmail);
     }
 
     public record PaymentCaptureResult(FolioPayment room, List<FolioPayment> incidentals, BigDecimal outstandingBalance) {
