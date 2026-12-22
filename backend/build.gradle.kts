@@ -37,6 +37,10 @@ repositories {
     mavenCentral()
 }
 
+// Spring Boot 3.5.0 manages Testcontainers 1.21.0, which Docker 29 refuses (it sends an API version
+// that's too old). 1.21.4 negotiates the version.
+extra["testcontainers.version"] = "1.21.4"
+
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-data-jdbc")
@@ -60,6 +64,8 @@ dependencies {
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.spockframework:spock-core:2.3-groovy-4.0")
+    // Runs repository tests against a real Postgres built from the Flyway migrations (needs Docker).
+    testImplementation("org.testcontainers:postgresql")
 }
 
 tasks.withType<Test> {
