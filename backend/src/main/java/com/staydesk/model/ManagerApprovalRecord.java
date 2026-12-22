@@ -14,4 +14,5 @@ public record ManagerApprovalRecord(@Id int id, String action, @Nullable Integer
                                     LocalDateTime createdAt) {
 
     public static final String SHORTEN_STAY = "SHORTEN_STAY";
+    public static final String LOWER_STAY_TOTAL = "LOWER_STAY_TOTAL";
 }

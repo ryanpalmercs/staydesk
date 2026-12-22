@@ -29,6 +29,7 @@ import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.request.CreateReservationRequest;
 import com.staydesk.model.request.ExtendStayRequest;
 import com.staydesk.model.request.ShortenStayRequest;
+import com.staydesk.model.request.UpdateReservationRequest;
 import com.staydesk.model.request.ExtendStayTerminalRequest;
 import com.staydesk.model.request.MoveRoomRequest;
 import com.staydesk.model.request.PayFullStayRequest;
@@ -130,12 +131,17 @@ public class ReservationController {
     }
 
     @PutMapping("{id}")
-    public ResponseEntity<Reservation> updateReservation(@PathVariable Integer id,
-                                                         @RequestBody Reservation reservation) {
-        LOGGER.info("Updating reservation {}", reservation);
+    public ResponseEntity<Reservation> updateReservation(@PathVariable Integer id, @Valid @RequestBody UpdateReservationRequest request,
+                                                         @AuthenticationPrincipal Jwt jwt) {
+        LOGGER.info("Updating reservation {}", id);
+
+        Reservation changes = new Reservation(id, 0, request.guestId(), null, request.roomTypeId(), request.checkInDate(),
+                request.checkOutDate(), null, null, null, null, request.guestCount(), null, false, null, null, null,
+                request.specialRequests());
 
         try {
-            return ResponseEntity.ok(reservationService.updateReservation(id, reservation));
+            return ResponseEntity.ok(reservationService.updateReservation(id, changes, UUID.fromString(jwt.getSubject()),
+                    request.approverUsername(), request.approverPin()));
         } catch (ReservationNotFoundException | RoomTypeNotFoundException e) {
             return ResponseEntity.notFound().build();
         } catch (DateConflictException | RoomTypeUnavailableException e) {

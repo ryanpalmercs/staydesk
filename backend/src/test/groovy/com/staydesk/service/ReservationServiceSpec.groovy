@@ -713,6 +713,8 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.WEEKLY_7, 2) >> Optional.of(new Rate(1, "WEEKLY_7", 2, BigDecimal.valueOf(385), LocalDateTime.now(), LocalDateTime.now()))
         guestRepository.findById(7) >> Optional.empty()
+        // the stay before the edit, priced to compare totals
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(2, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
 
         when:
         def saved = reservationService.updateReservation(1, incoming)
@@ -2537,5 +2539,88 @@ class ReservationServiceSpec extends Specification {
         then:
         saved.checkInDate() == LocalDate.of(2026, 7, 12)
         saved.checkOutDate() == LocalDate.of(2026, 7, 15)
+    }
+
+    // ---------- edits that lower a paid stay's total ----------
+
+    private Reservation stubEditable(int guestCount, boolean paid, Folio folio) {
+        def existing = new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, guestCount, Reservation.Channel.PHONE, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null)
+        reservationRepository.findById(1) >> Optional.of(existing)
+        folioRepository.findById(9) >> Optional.of(folio)
+        paymentService.isRoomPaymentSettled(9) >> paid
+        roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
+        roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 2) >> Optional.of(new Rate(2, "NIGHTLY", 2, BigDecimal.valueOf(100), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        existing
+    }
+
+    private static Reservation withGuests(Reservation r, int guestCount) {
+        new Reservation(r.id(), r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(), r.checkOutDate(), r.status(),
+                r.checkedInAt(), r.checkedOutAt(), r.rateType(), guestCount, r.channel(), r.legalHold(), r.createdAt(), r.updatedAt(),
+                r.confirmationCode(), r.specialRequests())
+    }
+
+    def "lowering a paid stay's total needs a manager, refunds the difference, and records the approval"() {
+        given: "a paid 3-night stay for 2 guests (3 x 100) edited down to 1 guest (3 x 80)"
+        def folio = openFolio(BigDecimal.valueOf(300))
+        def existing = stubEditable(2, true, folio)
+
+        when:
+        def saved = reservationService.updateReservation(1, withGuests(existing, 1), FRONT_DESK, "manager1", "1234")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
+        1 * reservationRepository.save({ it.guestCount() == 1 }) >> { Reservation r -> r }
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(60)) == 0 }, BigDecimal.ZERO)
+        1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "LOWER_STAY_TOTAL", 1, 9, { it.compareTo(BigDecimal.valueOf(60)) == 0 }, "guests 2 -> 1")
+        saved.guestCount() == 1
+    }
+
+    def "a price-lowering edit to a paid stay changes nothing without a valid approval"() {
+        given:
+        def folio = openFolio(BigDecimal.valueOf(300))
+        def existing = stubEditable(2, true, folio)
+
+        when:
+        reservationService.updateReservation(1, withGuests(existing, 1), FRONT_DESK, null, null)
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, null, null) >> { throw new ManagerApprovalDeniedException() }
+        thrown(ManagerApprovalDeniedException)
+        0 * reservationRepository.save(_)
+        0 * stayCharges._
+        0 * paymentService.refundReservationShare(*_)
+    }
+
+    def "lowering an unpaid stay's total needs no approval"() {
+        given:
+        def existing = stubEditable(2, false, openFolio(BigDecimal.valueOf(300)))
+        reservationRepository.save(_) >> { Reservation r -> r }
+
+        when:
+        reservationService.updateReservation(1, withGuests(existing, 1))
+
+        then:
+        0 * managerApprovalService._
+        0 * paymentService.refundReservationShare(*_)
+        1 * stayCharges.repriceIfActive({ it.guestCount() == 1 }) >> Optional.empty()
+    }
+
+    def "raising a paid stay's total needs no approval"() {
+        given:
+        def existing = stubEditable(1, true, openFolio(BigDecimal.valueOf(240)))
+        reservationRepository.save(_) >> { Reservation r -> r }
+
+        when:
+        def saved = reservationService.updateReservation(1, withGuests(existing, 2))
+
+        then:
+        0 * managerApprovalService._
+        0 * paymentService.refundReservationShare(*_)
+        saved.guestCount() == 2
     }
 }

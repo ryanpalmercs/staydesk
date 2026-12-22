@@ -395,6 +395,19 @@ public class ReservationService {
      */
     @Transactional
     public Reservation updateReservation(int id, Reservation changes) {
+        return updateReservation(id, changes, null, null, null);
+    }
+
+    /**
+     * As {@link #updateReservation(int, Reservation)}, with a manager's approval for an edit that
+     * lowers a paid stay's total (a lower guest count, a cheaper room type, cheaper dates). That
+     * edit is refunded the difference and the approval is recorded; without a valid approval it's
+     * refused and nothing changes. Edits that raise or keep the total, or touch an unpaid stay, need
+     * no approval.
+     */
+    @Transactional
+    public Reservation updateReservation(int id, Reservation changes, UUID requesterEmployeeId, String approverUsername,
+                                         String approverPin) {
         Reservation existing = reservationRepository.findById(id)
                                                     .orElseThrow(ReservationNotFoundException::new);
 
@@ -416,8 +429,9 @@ public class ReservationService {
         boolean shortening = ChronoUnit.DAYS.between(changes.checkInDate(), changes.checkOutDate())
                 < ChronoUnit.DAYS.between(existing.checkInDate(), existing.checkOutDate());
 
-        if (shortening && (existing.status() == Reservation.ReservationStatus.CHECKED_IN
-                || paymentService.isRoomPaymentSettled(existing.folioId()))) {
+        boolean paid = paymentService.isRoomPaymentSettled(existing.folioId());
+
+        if (shortening && (existing.status() == Reservation.ReservationStatus.CHECKED_IN || paid)) {
             throw new InvalidReservationException();
         }
 
@@ -444,6 +458,14 @@ public class ReservationService {
             }
         }
 
+        // Lowering what a paid guest owes is a refund, so it needs a manager, checked before anything is saved.
+        BigDecimal priceDrop = quote(existing).total().subtract(quote.total());
+        ManagerApprovalService.ManagerApproval approval = null;
+
+        if (paid && priceDrop.signum() > 0) {
+            approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
+        }
+
         Reservation updated = new Reservation(id, existing.folioId(), changes.guestId(), existing.roomId(), changes.roomTypeId(),
                 changes.checkInDate(), changes.checkOutDate(), existing.status(), existing.checkedInAt(), existing.checkedOutAt(),
                 quote.tier(), changes.guestCount(), existing.channel(), existing.legalHold(), existing.createdAt(), LocalDateTime.now(),
@@ -452,7 +474,33 @@ public class ReservationService {
         Reservation saved = reservationRepository.save(updated);
         stayCharges.repriceIfActive(saved);
 
+        if (approval != null) {
+            Folio folio = folioRepository.findById(existing.folioId()).orElseThrow(FolioNotFoundException::new);
+            paymentService.refundReservationShare(folio, priceDrop, BigDecimal.ZERO);
+            managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.LOWER_STAY_TOTAL, id, folio.id(),
+                    priceDrop, describeEdit(existing, saved));
+        }
+
         return saved;
+    }
+
+    private static String describeEdit(Reservation before, Reservation after) {
+        List<String> changes = new ArrayList<>();
+
+        if (before.guestCount() != after.guestCount()) {
+            changes.add("guests " + before.guestCount() + " -> " + after.guestCount());
+        }
+        if (!Objects.equals(before.roomTypeId(), after.roomTypeId())) {
+            changes.add("room type " + before.roomTypeId() + " -> " + after.roomTypeId());
+        }
+        if (!before.checkInDate().equals(after.checkInDate()) || !before.checkOutDate().equals(after.checkOutDate())) {
+            changes.add("dates " + before.checkInDate() + "/" + before.checkOutDate() + " -> " + after.checkInDate() + "/" + after.checkOutDate());
+        }
+        if (!Objects.equals(before.guestId(), after.guestId())) {
+            changes.add("guest changed");
+        }
+
+        return String.join("; ", changes);
     }
 
     @Transactional
