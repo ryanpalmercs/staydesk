@@ -301,4 +301,68 @@ class StayChargesSpec extends Specification {
         expect:
         stayCharges.perNightExtrasPerNight(res) == 20.00
     }
+
+    def "removeStay takes this reservation's nights and per-night extras off the folio and keeps everything else"() {
+        given:
+        def pet = (1..3).collect { line("PET FEE", 20.00, FolioItem.FolioItemType.CHARGE, RES_ID, PET_FEE, 1) }
+        def incident = line("TOWEL DAMAGE", 40.00, FolioItem.FolioItemType.CHARGE, null)
+        def res = reservation(RES_ID, 3)
+        onFolio(folio(), roomNights(3, 60.00) + pet + [incident], [res])
+
+        when:
+        def result = stayCharges.removeStay(res)
+
+        then:
+        saved.isEmpty()
+        deleted.size() == 6
+        !deleted.contains(incident)
+        result.total() == 40.00
+    }
+
+    def "forfeitFirstNight replaces the stay with one line for the first night"() {
+        given:
+        def res = reservation(RES_ID, 3)
+        onFolio(folio(), roomNights(3, 60.00), [res])
+
+        when:
+        def result = stayCharges.forfeitFirstNight(res)
+
+        then:
+        saved.size() == 1
+        saved[0].description() == "FORFEITED FIRST NIGHT"
+        saved[0].amount() == 60.00
+        saved[0].reservationId() == RES_ID
+        result.total() == 60.00
+    }
+
+    def "departEarly keeps the nights used at their charged amounts, makes the rest non-refundable, and leaves the total unchanged"() {
+        given: "a 5-night stay with a per-night pet fee, leaving after 2 nights"
+        def pet = (1..5).collect { line("PET FEE", 20.00, FolioItem.FolioItemType.CHARGE, RES_ID, PET_FEE, 1) }
+        def res = reservation(RES_ID, 5)
+        onFolio(folio(), roomNights(5, 60.00) + pet, [res])
+
+        when:
+        def result = stayCharges.departEarly(res, 2)
+
+        then:
+        saved.count { it.description() == "GUEST ROOM" } == 2
+        saved.count { it.description() == "PET FEE" } == 2
+        def nonRefundable = saved.find { it.description() == "NON-REFUNDABLE UNUSED NIGHTS" }
+        nonRefundable.amount() == 3 * 60.00 + 3 * 20.00
+        nonRefundable.reservationId() == RES_ID
+        result.total() == 5 * 60.00 + 5 * 20.00
+    }
+
+    def "departEarly with every night used posts no non-refundable line"() {
+        given:
+        def res = reservation(RES_ID, 2)
+        onFolio(folio(), roomNights(2, 60.00), [res])
+
+        when:
+        stayCharges.departEarly(res, 2)
+
+        then:
+        saved.size() == 2
+        saved.every { it.description() == "GUEST ROOM" }
+    }
 }

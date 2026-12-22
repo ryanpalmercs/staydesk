@@ -54,6 +54,10 @@ public interface ReservationRepository extends ListCrudRepository<Reservation, I
     void updateReservationStatusToCheckedIn(@Param("id") Integer id);
 
     @Modifying
+    @Query("UPDATE reservations SET check_out_date = :checkOutDate, updated_at = now() WHERE id = :id")
+    void updateCheckOutDate(@Param("id") Integer id, @Param("checkOutDate") LocalDate checkOutDate);
+
+    @Modifying
     @Query("UPDATE reservations SET status = 'CHECKED_OUT', checked_out_at = now() WHERE id = :id")
     void updateReservationStatusToCheckedOut(@Param("id") Integer id);
 

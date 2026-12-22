@@ -27,9 +27,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
- * Keeps a reservation's nightly charges on its folio equal to what the stay costs right now.
+ * Keeps a reservation's nightly charges on its folio equal to what the stay costs right now, and
+ * applies the refund policy's folio side: forfeited first nights and non-refundable unused nights.
  * <p>
  * The folio always carries the whole stay, from booking onward. Any change to a stay (dates, guest
  * count, the guest, an override) calls {@link #reprice}, which replaces that reservation's
@@ -63,8 +65,100 @@ public class StayCharges {
         this.stayPricing = stayPricing;
     }
 
+    static final String FORFEITED_FIRST_NIGHT = "FORFEITED FIRST NIGHT";
+    static final String NON_REFUNDABLE_UNUSED_NIGHTS = "NON-REFUNDABLE UNUSED NIGHTS";
+
+    /** Replaces this reservation's nightly lines with the current quote for its stay. */
     @Transactional
     public Folio reprice(Reservation reservation) {
+        return replaceStayLines(reservation, stay -> stay.lines(stay.quote().nights(), stay.quote().nights().size()));
+    }
+
+    /**
+     * Removes this reservation's nightly lines entirely. Used when a cancelled or no-show stay owes
+     * nothing for its nights.
+     */
+    @Transactional
+    public Folio removeStay(Reservation reservation) {
+        return replaceStayLines(reservation, stay -> List.of());
+    }
+
+    /**
+     * Replaces this reservation's nightly lines with a single line for the first night, which the
+     * guest keeps paying for after a late cancellation or a no-show.
+     */
+    @Transactional
+    public Folio forfeitFirstNight(Reservation reservation) {
+        return replaceStayLines(reservation, stay ->
+                List.of(stay.line(FORFEITED_FIRST_NIGHT, stay.quote().nights().getFirst().amount())));
+    }
+
+    /**
+     * A guest leaving before their checkout date: the nights they used stay on the folio at the
+     * amounts they were charged, and everything else for the stay (unused room nights and per-night
+     * extras) becomes one non-refundable line. The folio total doesn't change; leaving early
+     * neither refunds the guest nor charges them more.
+     */
+    @Transactional
+    public Folio departEarly(Reservation reservation, int nightsUsed) {
+        return replaceStayLines(reservation, stay -> {
+            List<NightCharge> nights = stay.quote().nights();
+            int used = Math.max(1, Math.min(nightsUsed, nights.size()));
+
+            List<FolioItem> lines = new ArrayList<>(stay.lines(nights.subList(0, used), used));
+
+            BigDecimal unused = nights.subList(used, nights.size()).stream()
+                                      .map(NightCharge::amount)
+                                      .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal unusedExtras = stay.extrasPerNight().multiply(BigDecimal.valueOf(nights.size() - used));
+            BigDecimal nonRefundable = unused.add(unusedExtras);
+
+            if (nonRefundable.signum() != 0) {
+                lines.add(stay.line(NON_REFUNDABLE_UNUSED_NIGHTS, nonRefundable));
+            }
+
+            return lines;
+        });
+    }
+
+    /** What a line builder gets to work with: the stay's current quote and its per-night extras. */
+    private record StayContext(Folio folio, Reservation reservation, StayQuote quote, Map<ExtraKey, BigDecimal> perNightExtras,
+                               LocalDateTime now) {
+
+        FolioItem line(String description, BigDecimal amount) {
+            return new FolioItem(0, folio.id(), description, amount, FolioItem.FolioItemType.CHARGE, null, null, now, now,
+                    reservation.id());
+        }
+
+        /** Room lines for the given nights, plus each per-night extra once per night. */
+        List<FolioItem> lines(List<NightCharge> nights, int extraNights) {
+            List<FolioItem> lines = new ArrayList<>();
+
+            for (NightCharge night : nights) {
+                lines.add(line(ROOM_DESCRIPTION, night.amount()));
+            }
+
+            perNightExtras.forEach((key, unitAmount) -> {
+                for (int i = 0; i < extraNights; i++) {
+                    lines.add(new FolioItem(0, folio.id(), key.description(), unitAmount, FolioItem.FolioItemType.CHARGE,
+                            key.extraId(), key.quantity(), now, now, reservation.id()));
+                }
+            });
+
+            return lines;
+        }
+
+        BigDecimal extrasPerNight() {
+            return perNightExtras.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+    }
+
+    /**
+     * The one place nightly lines change. Removes this reservation's room nights, per-night extras,
+     * and any pre-3.0.0 reconciliation and tax lines, writes whatever {@code builder} returns
+     * instead, and recomputes the folio total from its lines. Refuses a closed folio.
+     */
+    private Folio replaceStayLines(Reservation reservation, Function<StayContext, List<FolioItem>> builder) {
         Folio folio = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
 
         if (folio.status() != Folio.FolioStatus.OPEN) {
@@ -73,10 +167,7 @@ public class StayCharges {
 
         StayQuote quote = stayPricing.quote(StayRequest.of(reservation));
         List<FolioItem> items = folioItemRepository.findByFolioId(folio.id());
-
         List<FolioItem> owned = ownedBy(reservation, items);
-
-        List<FolioItem> roomLines = owned.stream().filter(StayCharges::isRoomNight).toList();
         Map<ExtraKey, BigDecimal> perNightExtras = perNightExtras(owned);
 
         Set<String> replacedDescriptions = new HashSet<>();
@@ -91,19 +182,7 @@ public class StayCharges {
                                         .toList();
 
         LocalDateTime now = LocalDateTime.now();
-        List<FolioItem> fresh = new ArrayList<>();
-
-        for (NightCharge night : quote.nights()) {
-            fresh.add(new FolioItem(0, folio.id(), ROOM_DESCRIPTION, night.amount(), FolioItem.FolioItemType.CHARGE,
-                    null, null, now, now, reservation.id()));
-        }
-
-        perNightExtras.forEach((key, unitAmount) -> {
-            for (int i = 0; i < quote.nights().size(); i++) {
-                fresh.add(new FolioItem(0, folio.id(), key.description(), unitAmount, FolioItem.FolioItemType.CHARGE,
-                        key.extraId(), key.quantity(), now, now, reservation.id()));
-            }
-        });
+        List<FolioItem> fresh = builder.apply(new StayContext(folio, reservation, quote, perNightExtras, now));
 
         folioItemRepository.deleteAll(toRemove);
         folioItemRepository.saveAll(fresh);

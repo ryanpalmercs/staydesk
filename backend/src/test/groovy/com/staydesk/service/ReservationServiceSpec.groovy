@@ -30,11 +30,16 @@ import com.staydesk.reservation.StayCharges
 import com.staydesk.reservation.pricing.CurrentRulesStayPricing
 import com.staydesk.reservation.pricing.StayPricing
 import com.staydesk.reservation.pricing.StayRequest
+import com.staydesk.exception.CannotCancelException
+import com.staydesk.model.PropertySetting
 import spock.lang.Specification
 import spock.lang.Subject
 import spock.lang.Unroll
 
+import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.LocalDateTime
 
 class ReservationServiceSpec extends Specification {
@@ -65,11 +70,25 @@ class ReservationServiceSpec extends Specification {
     // produce real numbers; folio posting is checked as StayCharges interactions.
     StayPricing stayPricing = new CurrentRulesStayPricing(rateRepository, rateOverrideRepository, guestRepository)
 
+    PropertySettingsService propertySettingsService = Mock()
+
+    /** A clock a test can move. Defaults to 2026-07-13, the checkout day of reservation()'s stay. */
+    static class TestClock extends Clock {
+        static final ZoneId MOTEL = ZoneId.of("America/Chicago")
+        Instant now = LocalDate.of(2026, 7, 13).atTime(12, 0).atZone(MOTEL).toInstant()
+        ZoneId getZone() { MOTEL }
+        Clock withZone(ZoneId zone) { this }
+        Instant instant() { now }
+        void setToday(LocalDate date) { now = date.atTime(12, 0).atZone(MOTEL).toInstant() }
+    }
+
+    TestClock clock = new TestClock()
+
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
             guestRepository, smsService, emailService, lockPasscodeService, providerFactory, posDeviceRepository, paymentCredentialService,
-            piiCipher, reusablePaymentCredentialRepository, housekeepingService)
+            piiCipher, reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -141,6 +160,7 @@ class ReservationServiceSpec extends Specification {
         def result = reservationService.markNoShow(1)
 
         then:
+        1 * stayCharges.forfeitFirstNight(res) >> folio
         1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 },
                 { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 })
         1 * folioRepository.closeFolio(9)
@@ -167,6 +187,7 @@ class ReservationServiceSpec extends Specification {
         def result = reservationService.markNoShow(1)
 
         then:
+        1 * stayCharges.forfeitFirstNight(res) >> folio
         1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 },
                 { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 })
         0 * paymentService.cancelOpenHolds(_)
@@ -192,6 +213,8 @@ class ReservationServiceSpec extends Specification {
         def result = reservationService.markNoShow(1)
 
         then:
+        1 * stayCharges.removeStay(res) >> folio
+        0 * stayCharges.forfeitFirstNight(_)
         0 * paymentService.refundReservationShare(_, _, _)
         1 * paymentService.cancelOpenHolds(folio)
         1 * folioRepository.closeFolio(9)
@@ -301,11 +324,14 @@ class ReservationServiceSpec extends Specification {
         // a sibling multi-room reservation on the same folio is still CONFIRMED
         reservationRepository.existsOtherActiveByFolioId(9, 1) >> true
         guestRepository.findById(_) >> Optional.empty()
+        paymentService.isRoomPaymentSettled(9) >> true
+        clock.today = LocalDate.of(2026, 7, 1)   // well ahead of the 7/10 check-in
 
         when:
         def result = reservationService.cancelReservation(1)
 
         then:
+        1 * stayCharges.removeStay(res) >> folio
         // 3 nights at 80/night, this reservation's own share only
         1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 }, BigDecimal.ZERO)
         0 * paymentService.cancelOpenHolds(_)
@@ -2186,5 +2212,181 @@ class ReservationServiceSpec extends Specification {
 
         then:
         thrown(ReservationNotFoundException)
+    }
+
+    // ---------- cancellation policy ----------
+
+    private Folio openFolio(BigDecimal total = BigDecimal.valueOf(240)) {
+        new Folio(9, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
+    }
+
+    private Reservation stubCancellable(boolean paid, Folio folio) {
+        def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE)
+        reservationRepository.findById(1) >> Optional.of(res)
+        folioRepository.findById(9) >> Optional.of(folio)
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        paymentService.isRoomPaymentSettled(9) >> paid
+        reservationRepository.existsOtherActiveByFolioId(9, 1) >> false
+        reservationRepository.save(_) >> { Reservation r -> r }
+        res
+    }
+
+    def "cancelling a paid stay at least the window ahead of check-in takes the nights off and refunds the share in full"() {
+        given: "check-in is 7/10; today is 7/08, exactly 2 days out"
+        def folio = openFolio()
+        def res = stubCancellable(true, folio)
+        clock.today = LocalDate.of(2026, 7, 8)
+
+        when:
+        def result = reservationService.cancelReservation(1)
+
+        then:
+        1 * stayCharges.removeStay(res) >> folio
+        0 * stayCharges.forfeitFirstNight(_)
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(240)) == 0 }, BigDecimal.ZERO)
+        1 * paymentService.releaseHolds(folio)
+        0 * paymentService.cancelOpenHolds(_)
+        1 * folioRepository.closeFolio(9)
+        result.status() == Reservation.ReservationStatus.CANCELLED
+    }
+
+    def "cancelling a paid stay inside the window forfeits the first night and refunds the rest"() {
+        given: "check-in is 7/10; today is 7/09, 1 day out"
+        def folio = openFolio()
+        def res = stubCancellable(true, folio)
+        clock.today = LocalDate.of(2026, 7, 9)
+
+        when:
+        reservationService.cancelReservation(1)
+
+        then:
+        1 * stayCharges.forfeitFirstNight(res) >> folio
+        0 * stayCharges.removeStay(_)
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(240)) == 0 }, { it.compareTo(BigDecimal.valueOf(80)) == 0 })
+        1 * paymentService.releaseHolds(folio)
+        0 * paymentService.cancelOpenHolds(_)
+        1 * folioRepository.closeFolio(9)
+    }
+
+    def "the cancellation window comes from the cancellation_window_days setting"() {
+        given: "a 5-day window makes 7/08 (2 days out) a late cancellation"
+        def folio = openFolio()
+        def res = stubCancellable(true, folio)
+        clock.today = LocalDate.of(2026, 7, 8)
+        propertySettingsService.getProperty("cancellation_window_days") >> new PropertySetting("cancellation_window_days", "5", LocalDateTime.now(), LocalDateTime.now())
+
+        when:
+        reservationService.cancelReservation(1)
+
+        then:
+        1 * stayCharges.forfeitFirstNight(res) >> folio
+        0 * stayCharges.removeStay(_)
+    }
+
+    @Unroll
+    def "cancelling an unpaid stay takes the nights off and charges nothing (today #today)"() {
+        given:
+        def folio = openFolio()
+        def res = stubCancellable(false, folio)
+        clock.today = today
+
+        when:
+        reservationService.cancelReservation(1)
+
+        then:
+        1 * stayCharges.removeStay(res) >> folio
+        0 * stayCharges.forfeitFirstNight(_)
+        0 * paymentService.refundReservationShare(*_)
+        1 * paymentService.cancelOpenHolds(folio)
+        1 * folioRepository.closeFolio(9)
+
+        where:
+        today << [LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 9)]
+    }
+
+    @Unroll
+    def "cancelReservation refuses a #status reservation"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(reservation(status, Reservation.Channel.PHONE))
+
+        when:
+        reservationService.cancelReservation(1)
+
+        then:
+        thrown(CannotCancelException)
+        0 * stayCharges._
+        0 * reservationRepository.save(_)
+
+        where:
+        status << [Reservation.ReservationStatus.CHECKED_IN, Reservation.ReservationStatus.CHECKED_OUT,
+                   Reservation.ReservationStatus.CANCELLED, Reservation.ReservationStatus.NO_SHOW]
+    }
+
+    // ---------- early departure ----------
+
+    private Reservation stubCheckedOutable(Folio folio) {
+        def res = reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN)
+        reservationRepository.findById(1) >> Optional.of(res)
+        folioRepository.findById(9) >> Optional.of(folio)
+        folioRepository.save(_) >> { Folio f -> f }
+        reservationRepository.existsOtherActiveByFolioId(9, 1) >> false
+        paymentService.requiresManualCapture(_) >> false
+        res
+    }
+
+    def "checking out before the checkout date keeps the unused nights as non-refundable and records the actual departure"() {
+        given: "a 7/10 - 7/13 stay checking out on 7/11"
+        def folio = openFolio()
+        def res = stubCheckedOutable(folio)
+        clock.today = LocalDate.of(2026, 7, 11)
+
+        when:
+        reservationService.checkOut(1)
+
+        then:
+        1 * stayCharges.departEarly(res, 1) >> folio
+        0 * stayCharges.reprice(_)
+        1 * reservationRepository.updateCheckOutDate(1, LocalDate.of(2026, 7, 11))
+    }
+
+    def "checking out on the checkout date reprices normally and leaves the dates alone"() {
+        given:
+        def folio = openFolio()
+        def res = stubCheckedOutable(folio)
+
+        when:
+        reservationService.checkOut(1)
+
+        then:
+        1 * stayCharges.reprice(res) >> folio
+        0 * stayCharges.departEarly(*_)
+        0 * reservationRepository.updateCheckOutDate(*_)
+    }
+
+    def "checking out closes the record-only incidentals placeholders"() {
+        given:
+        def folio = openFolio()
+        stubCheckedOutable(folio)
+
+        when:
+        reservationService.checkOut(1)
+
+        then:
+        1 * paymentService.closeRecordOnlyHolds({ it.id() == 9 && it.status() == Folio.FolioStatus.CLOSED })
+    }
+
+    def "updateReservation won't shorten a checked-in stay; leaving early goes through checkout"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN))
+        def incoming = stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CHECKED_IN)
+
+        when:
+        reservationService.updateReservation(1, incoming)
+
+        then:
+        thrown(InvalidReservationException)
+        0 * reservationRepository.save(_)
+        0 * stayCharges._
     }
 }

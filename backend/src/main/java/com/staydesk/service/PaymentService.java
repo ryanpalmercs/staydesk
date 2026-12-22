@@ -133,6 +133,35 @@ public class PaymentService {
         });
     }
 
+    /**
+     * Voids any authorization holds still open on the folio and leaves captured payments alone.
+     * Unlike {@link #cancelOpenHolds}, it never refunds money already collected, so the refund
+     * policy decides refunds and this only lets go of holds.
+     */
+    public void releaseHolds(Folio folio) {
+        folioPaymentRepository.findByFolioId(folio.id()).stream()
+                              .filter(payment -> payment.status() == PaymentStatus.REQUIRES_CAPTURE)
+                              .forEach(this::cancelHold);
+    }
+
+    /**
+     * Closes the incidentals entries that record-only check-in creates. They hold no money (the
+     * card was run on a standalone terminal), and capture skips them, so without this they sat in
+     * REQUIRES_CAPTURE forever. Never calls a provider.
+     */
+    public void closeRecordOnlyHolds(Folio folio) {
+        LocalDateTime now = LocalDateTime.now();
+
+        folioPaymentRepository.findByFolioId(folio.id()).stream()
+                              .filter(payment -> payment.kind() == PaymentKind.INCIDENTALS)
+                              .filter(payment -> payment.status() == PaymentStatus.REQUIRES_CAPTURE)
+                              .filter(payment -> !isReal(payment))
+                              .forEach(payment -> folioPaymentRepository.save(new FolioPayment(payment.id(), payment.folioId(),
+                                      payment.reservationId(), payment.kind(), payment.provider(), payment.stripePaymentIntentId(),
+                                      payment.cardLast4(), PaymentStatus.CANCELED, payment.authorizedAmount(), BigDecimal.ZERO, null,
+                                      payment.createdAt(), now)));
+    }
+
     private FolioPayment refundPayment(FolioPayment payment) {
         PaymentProvider provider = providerFactory.getProvider(payment.provider());
 

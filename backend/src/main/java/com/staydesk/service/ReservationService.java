@@ -50,6 +50,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -82,9 +83,13 @@ public class ReservationService {
     private final PiiCipher piiCipher;
     private final ReusablePaymentCredentialRepository reusablePaymentCredentialRepository;
     private final HousekeepingService housekeepingService;
+    private final PropertySettingsService propertySettingsService;
+    private final Clock clock;
 
     private static final String BACKLOG_PLACEHOLDER_PHONE = "0000000000";
     private static final int STANDARD_CHECK_IN_HOUR = 15;
+    static final String CANCELLATION_WINDOW_SETTING = "cancellation_window_days";
+    static final int DEFAULT_CANCELLATION_WINDOW_DAYS = 2;
 
     public ReservationService(ReservationRepository reservationRepository, RoomRepository roomRepository,
                               RoomTypeRepository roomTypeRepository, RoomTypeAvailabilityRepository roomTypeAvailabilityRepository,
@@ -96,7 +101,8 @@ public class ReservationService {
                               PosDeviceRepository posDeviceRepository,
                               PaymentCredentialService paymentCredentialService, PiiCipher piiCipher,
                               ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
-                              HousekeepingService housekeepingService) {
+                              HousekeepingService housekeepingService, PropertySettingsService propertySettingsService,
+                              Clock clock) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
@@ -116,6 +122,8 @@ public class ReservationService {
         this.piiCipher = piiCipher;
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
         this.housekeepingService = housekeepingService;
+        this.propertySettingsService = propertySettingsService;
+        this.clock = clock;
     }
 
     private StayQuote quote(Reservation reservation) {
@@ -377,7 +385,8 @@ public class ReservationService {
      * Applies an edit. Only the stay's facts are taken from {@code changes}: dates, guest count, room
      * type, guest and special requests. Status, check-in/out timestamps, channel, creation time and
      * rate tier always come from the server. A checked-in guest's check-in date and room type are
-     * locked (use Move Room to change rooms). A stay that's over can't be edited.
+     * locked (use Move Room to change rooms), and their stay can be lengthened but not shortened
+     * (leaving early goes through checkout). A stay that's over can't be edited.
      */
     @Transactional
     public Reservation updateReservation(int id, Reservation changes) {
@@ -389,8 +398,13 @@ public class ReservationService {
             default -> { }
         }
 
+        // A checked-in guest's check-in date and room type are locked (Move Room changes rooms), and
+        // their stay can only be lengthened here. Leaving early goes through checkout, which keeps
+        // the unused nights as non-refundable instead of repricing them away.
         if (existing.status() == Reservation.ReservationStatus.CHECKED_IN
-                && (!changes.checkInDate().equals(existing.checkInDate()) || !Objects.equals(changes.roomTypeId(), existing.roomTypeId()))) {
+                && (!changes.checkInDate().equals(existing.checkInDate())
+                    || !Objects.equals(changes.roomTypeId(), existing.roomTypeId())
+                    || changes.checkOutDate().isBefore(existing.checkOutDate()))) {
             throw new InvalidReservationException();
         }
 
@@ -744,7 +758,19 @@ public class ReservationService {
 
         lockPasscodeService.revokePasscodes(id);
 
-        Folio folio = stayCharges.reprice(reservation);
+        // Leaving before the checkout date: the unused nights become non-refundable and the stay's
+        // dates record when the guest actually left.
+        long bookedNights = ChronoUnit.DAYS.between(reservation.checkInDate(), reservation.checkOutDate());
+        long nightsUsed = Math.max(1, ChronoUnit.DAYS.between(reservation.checkInDate(), LocalDate.now(clock)));
+
+        Folio folio;
+
+        if (nightsUsed < bookedNights) {
+            folio = stayCharges.departEarly(reservation, (int) nightsUsed);
+            reservationRepository.updateCheckOutDate(id, reservation.checkInDate().plusDays(nightsUsed));
+        } else {
+            folio = stayCharges.reprice(reservation);
+        }
 
         boolean isLastActiveReservation = !reservationRepository.existsOtherActiveByFolioId(reservation.folioId(), id);
 
@@ -758,6 +784,7 @@ public class ReservationService {
                         closedFolio.total(), LocalDateTime.now(), closedFolio.createdAt(), LocalDateTime.now()));
             }
 
+            paymentService.closeRecordOnlyHolds(closedFolio);
             paymentCredentialService.scheduleExpiry(folio.id(), now.plusDays(30));
         }
 
@@ -949,33 +976,48 @@ public class ReservationService {
         return new ExtendStayResult(saved, ctx.chargeAmount());
     }
 
+    /**
+     * Cancels a reservation that hasn't checked in, applying the cancellation policy:
+     * <ul>
+     *     <li>Paid, cancelled at least {@code cancellation_window_days} before check-in: the nights
+     *     come off the folio and this reservation's share is refunded in full.</li>
+     *     <li>Paid, cancelled inside the window: the guest forfeits the first night, which stays on
+     *     the folio; the rest of their share is refunded.</li>
+     *     <li>Not paid yet: the nights come off the folio and nothing is charged.</li>
+     * </ul>
+     * When it's the folio's last active reservation, open holds are released and the folio closes.
+     */
     @Transactional
     public Reservation cancelReservation(int id) {
         Reservation reservation = reservationRepository.findById(id)
                                                        .orElseThrow(ReservationNotFoundException::new);
 
-        if (reservation.status().equals(Reservation.ReservationStatus.CHECKED_OUT) || reservation.status().equals(Reservation.ReservationStatus.CHECKED_IN)) {
+        if (reservation.status() != Reservation.ReservationStatus.CONFIRMED) {
             throw new CannotCancelException();
         }
 
-        boolean isLastActiveReservation = !reservationRepository.existsOtherActiveByFolioId(reservation.folioId(), id);
+        // A reservation with no folio (bad data) still gets its status changed.
+        folioRepository.findById(reservation.folioId()).ifPresent(folio -> {
+            if (insideCancellationWindow(reservation)) {
+                applyFirstNightForfeit(reservation, folio);
+            } else {
+                boolean paid = paymentService.isRoomPaymentSettled(folio.id());
+                BigDecimal share = paid ? estimateStayAmount(reservation) : BigDecimal.ZERO;
 
-        folioRepository.findById(reservation.folioId())
-                       .ifPresent(f -> {
-                           if (isLastActiveReservation) {
-                               paymentService.cancelOpenHolds(f);
-                               folioRepository.closeFolio(f.id());
-                           } else {
-                               paymentService.refundReservationShare(f, estimateStayAmount(reservation), BigDecimal.ZERO);
-                           }
-                       });
+                stayCharges.removeStay(reservation);
 
-        return reservationRepository.save(new Reservation(id, reservation.folioId(), reservation.guestId(), reservation.roomId(), reservation.roomTypeId(),
-                reservation.checkInDate(), reservation.checkOutDate(), Reservation.ReservationStatus.CANCELLED, reservation.checkedInAt(),
-                reservation.checkedOutAt(), reservation.rateType(), reservation.guestCount(), reservation.channel(), reservation.legalHold(),
-                reservation.createdAt(), LocalDateTime.now(), reservation.confirmationCode(), reservation.specialRequests()));
+                if (paid) {
+                    paymentService.refundReservationShare(folio, share, BigDecimal.ZERO);
+                }
+
+                closeIfLastActive(reservation, folio, paid);
+            }
+        });
+
+        return saveWithStatus(reservation, Reservation.ReservationStatus.CANCELLED);
     }
 
+    /** A no-show forfeits the first night, same as a late cancellation. */
     @Transactional
     public Reservation markNoShow(int id) {
         Reservation reservation = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
@@ -984,28 +1026,75 @@ public class ReservationService {
             throw new InvalidReservationException();
         }
 
-        boolean isLastActiveReservation = !reservationRepository.existsOtherActiveByFolioId(reservation.folioId(), id);
+        folioRepository.findById(reservation.folioId()).ifPresent(folio -> applyFirstNightForfeit(reservation, folio));
 
-        folioRepository.findById(reservation.folioId())
-                       .ifPresent(f -> {
-                           if (paymentService.isRoomPaymentSettled(f.id())) {
-                               BigDecimal firstNightAmount = computeFirstNightAmount(reservation);
-                               paymentService.refundReservationShare(f, estimateStayAmount(reservation), firstNightAmount);
+        return saveWithStatus(reservation, Reservation.ReservationStatus.NO_SHOW);
+    }
 
-                               if (isLastActiveReservation) {
-                                   folioRepository.closeFolio(f.id());
-                               }
-                           } else if (isLastActiveReservation) {
-                               paymentService.cancelOpenHolds(f);
-                               folioRepository.closeFolio(f.id());
-                           }
-                       });
+    /**
+     * The late-cancellation and no-show outcome. If the room was paid, the first night stays on the
+     * folio and the rest of this reservation's share is refunded. If nothing was collected, the
+     * nights come off and nothing is charged (the motel's current choice; see #501).
+     */
+    private void applyFirstNightForfeit(Reservation reservation, Folio folio) {
+        boolean paid = paymentService.isRoomPaymentSettled(folio.id());
 
-        return reservationRepository.save(new Reservation(id, reservation.folioId(), reservation.guestId(), reservation.roomId(), reservation.roomTypeId(),
-                reservation.checkInDate(), reservation.checkOutDate(), Reservation.ReservationStatus.NO_SHOW, reservation.checkedInAt(),
+        if (paid) {
+            BigDecimal share = estimateStayAmount(reservation);
+            BigDecimal firstNight = computeFirstNightAmount(reservation);
+
+            stayCharges.forfeitFirstNight(reservation);
+            paymentService.refundReservationShare(folio, share, firstNight);
+        } else {
+            stayCharges.removeStay(reservation);
+        }
+
+        closeIfLastActive(reservation, folio, paid);
+    }
+
+    /**
+     * Closes the folio once no other reservation on it is still active. A paid folio only has its
+     * holds released, so collected money stays put; an unpaid one has everything voided, as before.
+     */
+    private void closeIfLastActive(Reservation reservation, Folio folio, boolean paid) {
+        if (reservationRepository.existsOtherActiveByFolioId(reservation.folioId(), reservation.id())) {
+            return;
+        }
+
+        if (paid) {
+            paymentService.releaseHolds(folio);
+        } else {
+            paymentService.cancelOpenHolds(folio);
+        }
+
+        folioRepository.closeFolio(folio.id());
+    }
+
+    /**
+     * Inside the window means fewer than {@code cancellation_window_days} calendar days from today
+     * (the motel's date) to check-in. With a window of 2, cancelling on the 13th for the 15th is a
+     * full refund; on the 14th it forfeits the first night.
+     */
+    private boolean insideCancellationWindow(Reservation reservation) {
+        long daysUntilCheckIn = ChronoUnit.DAYS.between(LocalDate.now(clock), reservation.checkInDate());
+        return daysUntilCheckIn < cancellationWindowDays();
+    }
+
+    private int cancellationWindowDays() {
+        try {
+            return Integer.parseInt(propertySettingsService.getProperty(CANCELLATION_WINDOW_SETTING).value().trim());
+        } catch (RuntimeException e) {
+            return DEFAULT_CANCELLATION_WINDOW_DAYS;
+        }
+    }
+
+    private Reservation saveWithStatus(Reservation reservation, Reservation.ReservationStatus status) {
+        return reservationRepository.save(new Reservation(reservation.id(), reservation.folioId(), reservation.guestId(), reservation.roomId(),
+                reservation.roomTypeId(), reservation.checkInDate(), reservation.checkOutDate(), status, reservation.checkedInAt(),
                 reservation.checkedOutAt(), reservation.rateType(), reservation.guestCount(), reservation.channel(), reservation.legalHold(),
                 reservation.createdAt(), LocalDateTime.now(), reservation.confirmationCode(), reservation.specialRequests()));
     }
+
 
     @Transactional
     public Reservation setLegalHold(int id) {

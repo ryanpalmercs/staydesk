@@ -17,6 +17,7 @@ import com.staydesk.repository.FolioPaymentRepository
 import com.staydesk.repository.PosDeviceRepository
 import com.staydesk.repository.ReusablePaymentCredentialRepository
 import com.staydesk.repository.TerminalTransactionRepository
+import com.staydesk.payment.VoidResult
 import spock.lang.Specification
 
 import java.time.LocalDateTime
@@ -527,5 +528,47 @@ class PaymentServiceSpec extends Specification {
 
         then:
         thrown(com.staydesk.exception.PosDeviceNotFoundException)
+    }
+
+    private static FolioPayment payment(int id, PaymentKind kind, String provider, PaymentStatus status) {
+        new FolioPayment(id, 1, 10, kind, provider, "txn-" + id, "4242", status, BigDecimal.valueOf(100),
+                status == PaymentStatus.CAPTURED ? BigDecimal.valueOf(100) : null, null, LocalDateTime.now(), LocalDateTime.now())
+    }
+
+    def "releaseHolds voids open holds and never touches captured payments"() {
+        given:
+        def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(300), null, LocalDateTime.now(), LocalDateTime.now())
+        def hold = payment(1, PaymentKind.INCIDENTALS, "authorizenet", PaymentStatus.REQUIRES_CAPTURE)
+        def room = payment(2, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED)
+        def provider = Mock(PaymentProvider)
+        folioPaymentRepository.findByFolioId(1) >> [hold, room]
+        providerFactory.getProvider("authorizenet") >> provider
+
+        when:
+        paymentService.releaseHolds(folio)
+
+        then:
+        1 * provider.void_("txn-1", 1) >> new VoidResult(true, "txn-1", "ok")
+        0 * provider.void_("txn-2", _)
+        0 * provider.refund(*_)
+        1 * folioPaymentRepository.save({ it.id() == 1 && it.status() == PaymentStatus.CANCELED })
+        0 * folioPaymentRepository.save({ it.id() == 2 })
+    }
+
+    def "closeRecordOnlyHolds closes record-only incidentals placeholders without calling any provider"() {
+        given:
+        def folio = new Folio(1, Folio.FolioStatus.CLOSED, BigDecimal.valueOf(300), null, LocalDateTime.now(), LocalDateTime.now())
+        def placeholder = payment(1, PaymentKind.INCIDENTALS, ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER, PaymentStatus.REQUIRES_CAPTURE)
+        def realHold = payment(2, PaymentKind.INCIDENTALS, "authorizenet", PaymentStatus.REQUIRES_CAPTURE)
+        def recordOnlyRoom = payment(3, PaymentKind.ROOM, ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER, PaymentStatus.CAPTURED)
+        folioPaymentRepository.findByFolioId(1) >> [placeholder, realHold, recordOnlyRoom]
+
+        when:
+        paymentService.closeRecordOnlyHolds(folio)
+
+        then:
+        0 * providerFactory._
+        1 * folioPaymentRepository.save({ it.id() == 1 && it.status() == PaymentStatus.CANCELED && it.capturedAmount() == BigDecimal.ZERO })
+        0 * folioPaymentRepository.save({ it.id() in [2, 3] })
     }
 }
