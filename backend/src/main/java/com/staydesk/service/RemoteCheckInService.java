@@ -1,5 +1,6 @@
 package com.staydesk.service;
 
+import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.GuestNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
 import com.staydesk.exception.NoRoomAvailableException;
@@ -200,7 +201,7 @@ public class RemoteCheckInService {
                                   .findFirst()
                                   .orElseThrow(NoRoomAvailableException::new);
 
-        CheckInResult checkInResult = reservationService.checkIn(reservation.id(), room.id(), incidentalsPaymentMethodId, null);
+        CheckInResult checkInResult = reservationService.checkIn(reservation.id(), room.id(), new PaymentSource.Card(incidentalsPaymentMethodId), null);
         Reservation checkedIn = checkInResult.reservation();
 
         remoteCheckInTokenRepository.markUsed(token.id());

@@ -1,5 +1,6 @@
 package com.staydesk.controller;
 
+import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.AlreadyCheckedInException;
 import com.staydesk.exception.AlreadyCheckedOutException;
 import com.staydesk.exception.CannotCancelException;
@@ -207,8 +208,9 @@ public class ReservationController {
         LOGGER.info("Checking reservation in with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.checkIn(id, request.roomId(), request.incidentalsPaymentMethodId(),
-                    request.roomPaymentMethodId()));
+            return ResponseEntity.ok(reservationService.checkIn(id, request.roomId(),
+                    new PaymentSource.Card(request.incidentalsPaymentMethodId()),
+                    request.roomPaymentMethodId() == null ? null : new PaymentSource.Card(request.roomPaymentMethodId())));
         } catch (RoomNotFoundException | ReservationNotFoundException | RateNotFoundException e) {
             return ResponseEntity.notFound().build();
         } catch (AlreadyCheckedInException | NoRoomAvailableException e) {
@@ -227,7 +229,8 @@ public class ReservationController {
         LOGGER.info("Checking reservation in via terminal with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.checkInTerminal(id, request.roomId(), request.posDeviceId()));
+            return ResponseEntity.ok(reservationService.checkIn(id, request.roomId(),
+                    new PaymentSource.Terminal(request.posDeviceId()), new PaymentSource.Terminal(request.posDeviceId())));
         } catch (PosDeviceNotFoundException | RoomNotFoundException | ReservationNotFoundException |
                  RateNotFoundException e) {
             return ResponseEntity.notFound().build();
@@ -244,13 +247,13 @@ public class ReservationController {
     @PostMapping("{id}/pay-full-stay")
     public ResponseEntity<Reservation> payFullStayNow(@PathVariable int id, @RequestBody PayFullStayRequest request) {
         LOGGER.info("Charging full stay now for reservation with id {}", id);
-        return ResponseEntity.ok(reservationService.payFullStayNow(id, request.roomPaymentMethodId()));
+        return ResponseEntity.ok(reservationService.payFullStayNow(id, new PaymentSource.Card(request.roomPaymentMethodId())));
     }
 
     @PostMapping("{id}/pay-full-stay/terminal")
     public ResponseEntity<Reservation> payFullStayNowTerminal(@PathVariable int id, @RequestBody TerminalPayFullStayRequest request) {
         LOGGER.info("Charging full stay now via terminal for reservation with id {}", id);
-        return ResponseEntity.ok(reservationService.payFullStayNowTerminal(id, request.posDeviceId()));
+        return ResponseEntity.ok(reservationService.payFullStayNow(id, new PaymentSource.Terminal(request.posDeviceId())));
     }
 
     @PostMapping("{id}/check-out")
@@ -295,7 +298,7 @@ public class ReservationController {
     public ResponseEntity<ExtendStayResult> extendStay(@PathVariable Integer id, @Valid @RequestBody ExtendStayRequest request) {
         LOGGER.info("Extending reservation {} to check out {}", id, request.checkOutDate());
 
-        return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate()));
+        return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate(), new PaymentSource.CardOnFile()));
     }
 
     @PostMapping("{id}/shorten")
@@ -313,7 +316,7 @@ public class ReservationController {
                                                                 @Valid @RequestBody ExtendStayTerminalRequest request) {
         LOGGER.info("Extending reservation {} to check out {} via terminal", id, request.checkOutDate());
 
-        return ResponseEntity.ok(reservationService.extendStayTerminal(id, request.checkOutDate(), request.posDeviceId()));
+        return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate(), new PaymentSource.Terminal(request.posDeviceId())));
     }
 
     @PostMapping("{id}/cancel")

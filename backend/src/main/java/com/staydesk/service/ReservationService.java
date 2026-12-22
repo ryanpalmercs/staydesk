@@ -3,13 +3,11 @@ package com.staydesk.service;
 import com.staydesk.exception.AlreadyCheckedInException;
 import com.staydesk.exception.AlreadyCheckedOutException;
 import com.staydesk.exception.CannotCancelException;
-import com.staydesk.exception.CardPresentRecordOnlyDisabledException;
 import com.staydesk.exception.DateConflictException;
 import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
 import com.staydesk.exception.NoReusableCredentialException;
 import com.staydesk.exception.NoRoomAvailableException;
-import com.staydesk.exception.PosDeviceNotFoundException;
 import com.staydesk.exception.ReservationNotFoundException;
 import com.staydesk.exception.RoomNotFoundException;
 import com.staydesk.exception.RoomTypeNotFoundException;
@@ -34,10 +32,11 @@ import com.staydesk.model.ManagerApprovalRecord;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.dto.SyncFoliosResult;
 import com.staydesk.model.request.BacklogCheckInRequest;
+import com.staydesk.payment.PaymentSource;
+import com.staydesk.payment.PaymentSourceResolver;
 import com.staydesk.provider.ProviderFactory;
 import com.staydesk.repository.FolioRepository;
 import com.staydesk.repository.GuestRepository;
-import com.staydesk.repository.PosDeviceRepository;
 import com.staydesk.repository.ReservationRepository;
 import com.staydesk.repository.ReusablePaymentCredentialRepository;
 import com.staydesk.repository.RoomRepository;
@@ -80,7 +79,7 @@ public class ReservationService {
     private final EmailService emailService;
     private final LockPasscodeService lockPasscodeService;
     private final ProviderFactory providerFactory;
-    private final PosDeviceRepository posDeviceRepository;
+    private final PaymentSourceResolver paymentSourceResolver;
     private final PaymentCredentialService paymentCredentialService;
     private final PiiCipher piiCipher;
     private final ReusablePaymentCredentialRepository reusablePaymentCredentialRepository;
@@ -101,7 +100,7 @@ public class ReservationService {
                               PaymentService paymentService, FolioService folioService,
                               GuestRepository guestRepository, SmsService smsService, EmailService emailService,
                               LockPasscodeService lockPasscodeService, ProviderFactory providerFactory,
-                              PosDeviceRepository posDeviceRepository,
+                              PaymentSourceResolver paymentSourceResolver,
                               PaymentCredentialService paymentCredentialService, PiiCipher piiCipher,
                               ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
                               HousekeepingService housekeepingService, PropertySettingsService propertySettingsService,
@@ -120,7 +119,7 @@ public class ReservationService {
         this.emailService = emailService;
         this.lockPasscodeService = lockPasscodeService;
         this.providerFactory = providerFactory;
-        this.posDeviceRepository = posDeviceRepository;
+        this.paymentSourceResolver = paymentSourceResolver;
         this.paymentCredentialService = paymentCredentialService;
         this.piiCipher = piiCipher;
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
@@ -318,25 +317,9 @@ public class ReservationService {
     }
 
     @Transactional
-    public Folio settleWalkInStay(int folioId, String roomPaymentMethodId) {
-        return settleWalkInStayInternal(folioId, providerFactory.getPaymentProviderName(), roomPaymentMethodId);
-    }
-
-    @Transactional
-    public Folio settleWalkInStayTerminal(int folioId, Integer posDeviceId) {
-        String paymentMethodToken;
-
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
-        }
-
-        return settleWalkInStayInternal(folioId, providerFactory.getCardPresentProviderName(), paymentMethodToken);
+    public Folio settleWalkInStay(int folioId, PaymentSource payment) {
+        PaymentSourceResolver.ResolvedPayment resolved = paymentSourceResolver.resolve(payment);
+        return settleWalkInStayInternal(folioId, resolved.providerName(), resolved.token());
     }
 
     private Folio settleWalkInStayInternal(int folioId, String providerName, String paymentToken) {
@@ -552,14 +535,27 @@ public class ReservationService {
         return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
     }
 
+    /**
+     * Checks a guest in: assigns the room, reprices the stay, charges the room if it isn't paid
+     * yet, and places the incidentals hold. {@code roomPayment} may be null when the room is
+     * already paid (online and remote check-in bookings); it's required otherwise.
+     */
     @Transactional
-    public CheckInResult checkIn(int id, int roomId, String incidentalsPaymentMethodId, String roomPaymentMethodId) {
+    public CheckInResult checkIn(int id, int roomId, PaymentSource incidentalsPayment, PaymentSource roomPayment) {
         Reservation reservation = reservationRepository.findById(id)
                                                        .orElseThrow(ReservationNotFoundException::new);
 
         if (reservation.status().equals(Reservation.ReservationStatus.CHECKED_IN)) {
             throw new AlreadyCheckedInException();
         } else if (!reservation.status().equals(Reservation.ReservationStatus.CONFIRMED)) {
+            throw new InvalidReservationException();
+        }
+
+        // Resolve both payments before changing anything, so an unknown terminal fails cleanly.
+        PaymentSourceResolver.ResolvedPayment incidentals = paymentSourceResolver.resolve(incidentalsPayment);
+        PaymentSourceResolver.ResolvedPayment roomCharge = roomPayment == null ? null : paymentSourceResolver.resolve(roomPayment);
+
+        if (roomCharge == null && !paymentService.isRoomPaymentSettled(reservation.folioId())) {
             throw new InvalidReservationException();
         }
 
@@ -575,12 +571,12 @@ public class ReservationService {
         // Reprice at check-in so an override created since booking is reflected before the card is charged.
         Folio folio = stayCharges.reprice(reservation);
 
-        if (!paymentService.isRoomPaymentSettled(folio.id())) {
-            paymentService.chargeFullStay(folio, folio.total(), providerFactory.getPaymentProviderName(), roomPaymentMethodId,
+        if (roomCharge != null && !paymentService.isRoomPaymentSettled(folio.id())) {
+            paymentService.chargeFullStay(folio, folio.total(), roomCharge.providerName(), roomCharge.token(),
                     resolveGuestEmail(reservation.guestId()));
         }
 
-        paymentService.createIncidentalHold(folio, id, providerFactory.getPaymentProviderName(), incidentalsPaymentMethodId,
+        paymentService.createIncidentalHold(folio, id, incidentals.providerName(), incidentals.token(),
                 resolveGuestEmail(reservation.guestId()));
 
         Reservation checkedIn = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
@@ -601,67 +597,7 @@ public class ReservationService {
     }
 
     @Transactional
-    public CheckInResult checkInTerminal(int id, int roomId, Integer posDeviceId) {
-        Reservation reservation = reservationRepository.findById(id)
-                                                       .orElseThrow(ReservationNotFoundException::new);
-
-        if (reservation.status().equals(Reservation.ReservationStatus.CHECKED_IN)) {
-            throw new AlreadyCheckedInException();
-        } else if (!reservation.status().equals(Reservation.ReservationStatus.CONFIRMED)) {
-            throw new InvalidReservationException();
-        }
-
-        String paymentMethodToken;
-
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
-        }
-
-        Room room = roomRepository.findAvailableOfType(reservation.roomTypeId(), reservation.checkOutDate(), reservation.checkInDate(), id)
-                                  .stream()
-                                  .filter(r -> r.id() == roomId)
-                                  .findFirst()
-                                  .orElseThrow(NoRoomAvailableException::new);
-
-        reservationRepository.assignRoom(id, room.id());
-        reservationRepository.updateReservationStatusToCheckedIn(id);
-
-        // Reprice at check-in so an override created since booking is reflected before the card is charged.
-        Folio folio = stayCharges.reprice(reservation);
-
-        if (!paymentService.isRoomPaymentSettled(folio.id())) {
-            paymentService.chargeFullStay(folio, folio.total(), providerFactory.getCardPresentProviderName(), paymentMethodToken,
-                    resolveGuestEmail(reservation.guestId()));
-        }
-
-        paymentService.createIncidentalHold(folio, id, providerFactory.getCardPresentProviderName(), paymentMethodToken,
-                resolveGuestEmail(reservation.guestId()));
-
-        Reservation checkedIn = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-
-        LockPasscodeService.PasscodeResult passcodeResult = lockPasscodeService.issuePasscode(checkedIn, room);
-
-        if (passcodeResult.outcome() == LockPasscodeService.PasscodeResult.Outcome.ISSUED && checkedIn.guestId() != null) {
-            guestRepository.findById(checkedIn.guestId()).ifPresent(guest -> {
-                if (guest.smsConsent()) {
-                    smsService.sendCheckInComplete(guest, room.roomNumber(), passcodeResult.passcode());
-                }
-
-                emailService.sendCheckInComplete(guest, room.roomNumber(), passcodeResult.passcode());
-            });
-        }
-
-        return new CheckInResult(checkedIn, passcodeResult.outcome());
-    }
-
-    @Transactional
-    public Reservation payFullStayNow(int id, String roomPaymentMethodId) {
+    public Reservation payFullStayNow(int id, PaymentSource payment) {
         Reservation reservation = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
 
         if (!reservation.channel().equals(Reservation.Channel.WALK_IN)
@@ -673,43 +609,10 @@ public class ReservationService {
             throw new StayAlreadySettledException();
         }
 
+        PaymentSourceResolver.ResolvedPayment resolved = paymentSourceResolver.resolve(payment);
         Folio folio = stayCharges.reprice(reservation);
 
-        paymentService.chargeFullStay(folio, folio.total(), providerFactory.getPaymentProviderName(), roomPaymentMethodId,
-                resolveGuestEmail(reservation.guestId()));
-
-        return reservation;
-    }
-
-    @Transactional
-    public Reservation payFullStayNowTerminal(int id, Integer posDeviceId) {
-        String paymentMethodToken;
-
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
-        }
-
-        Reservation reservation = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-
-        if (!reservation.channel().equals(Reservation.Channel.WALK_IN)
-                || !reservation.status().equals(Reservation.ReservationStatus.CONFIRMED)) {
-            throw new InvalidReservationException();
-        }
-
-        if (paymentService.isRoomPaymentSettled(reservation.folioId())) {
-            throw new StayAlreadySettledException();
-        }
-
-        Folio folio = stayCharges.reprice(reservation);
-
-        paymentService.chargeFullStay(folio, folio.total(), providerFactory.getCardPresentProviderName(), paymentMethodToken,
-                resolveGuestEmail(reservation.guestId()));
+        paymentService.chargeFullStay(folio, folio.total(), resolved.providerName(), resolved.token(), resolveGuestEmail(reservation.guestId()));
 
         return reservation;
     }
@@ -1042,43 +945,36 @@ public class ReservationService {
         return reservationRepository.save(ctx.extended());
     }
 
+    /**
+     * Extends a checked-in stay and charges the difference: to the card saved at check-in, or a
+     * card run on the terminal. A newly entered online card isn't accepted here.
+     */
     @Transactional
-    public ExtendStayResult extendStay(int id, LocalDate newCheckOutDate) {
-        ExtendStayContext ctx = prepareExtendStay(id, newCheckOutDate);
-
-        ReusablePaymentCredential credential = reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(ctx.folio().id())
-                .stream()
-                .filter(c -> c.expiresAt() == null || c.expiresAt().isAfter(ctx.now()))
-                .filter(c -> !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(c.provider()))
-                .findFirst()
-                .orElseThrow(NoReusableCredentialException::new);
-
-        paymentService.chargeStoredCredential(ctx.folio(), credential, ctx.chargeAmount(), "Stay extension to " + newCheckOutDate,
-                resolveGuestEmail(ctx.reservation().guestId()));
-
-        Reservation saved = saveExtendedReservation(ctx);
-
-        return new ExtendStayResult(saved, ctx.chargeAmount());
-    }
-
-    @Transactional
-    public ExtendStayResult extendStayTerminal(int id, LocalDate newCheckOutDate, Integer posDeviceId) {
-        String paymentMethodToken;
-
-        if (posDeviceId != null) {
-            paymentMethodToken = posDeviceRepository.findById(posDeviceId)
-                                                    .orElseThrow(PosDeviceNotFoundException::new)
-                                                    .deviceId();
-        } else if (providerFactory.isCardPresentRecordOnly()) {
-            paymentMethodToken = "no-device-record-only";
-        } else {
-            throw new CardPresentRecordOnlyDisabledException();
+    public ExtendStayResult extendStay(int id, LocalDate newCheckOutDate, PaymentSource payment) {
+        if (payment instanceof PaymentSource.Card) {
+            throw new InvalidReservationException();
         }
 
-        ExtendStayContext ctx = prepareExtendStay(id, newCheckOutDate);
+        PaymentSourceResolver.ResolvedPayment terminal = payment instanceof PaymentSource.Terminal
+                ? paymentSourceResolver.resolve(payment)
+                : null;
 
-        paymentService.chargeCardPresent(ctx.folio(), ctx.chargeAmount(), providerFactory.getCardPresentProviderName(),
-                paymentMethodToken, "Stay extension to " + newCheckOutDate, resolveGuestEmail(ctx.reservation().guestId()));
+        ExtendStayContext ctx = prepareExtendStay(id, newCheckOutDate);
+        String description = "Stay extension to " + newCheckOutDate;
+        String email = resolveGuestEmail(ctx.reservation().guestId());
+
+        if (terminal != null) {
+            paymentService.chargeCardPresent(ctx.folio(), ctx.chargeAmount(), terminal.providerName(), terminal.token(), description, email);
+        } else {
+            ReusablePaymentCredential credential = reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(ctx.folio().id())
+                    .stream()
+                    .filter(c -> c.expiresAt() == null || c.expiresAt().isAfter(ctx.now()))
+                    .filter(c -> !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(c.provider()))
+                    .findFirst()
+                    .orElseThrow(NoReusableCredentialException::new);
+
+            paymentService.chargeStoredCredential(ctx.folio(), credential, ctx.chargeAmount(), description, email);
+        }
 
         Reservation saved = saveExtendedReservation(ctx);
 

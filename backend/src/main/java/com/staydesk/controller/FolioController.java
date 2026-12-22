@@ -1,5 +1,6 @@
 package com.staydesk.controller;
 
+import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.ExtraNotFoundException;
 import com.staydesk.exception.FolioClosedException;
 import com.staydesk.exception.FolioNotFoundException;
@@ -195,12 +196,12 @@ public class FolioController {
     @PostMapping("{folioId}/settle-stay")
     public ResponseEntity<Folio> settleStay(@PathVariable Integer folioId, @RequestBody SettleStayRequest request) {
         LOGGER.info("Setting walk-in stay for folio {}", folioId);
-        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, request.roomPaymentMethodId()));
+        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, new PaymentSource.Card(request.roomPaymentMethodId())));
     }
 
     @PostMapping("{folioId}/settle-stay/terminal")
     public ResponseEntity<Folio> settleStayTerminal(@PathVariable Integer folioId, @RequestBody SettleStayTerminalRequest request) {
         LOGGER.info("Setting walk-in stay via terminal for folio {}", folioId);
-        return ResponseEntity.ok(reservationService.settleWalkInStayTerminal(folioId, request.posDeviceId()));
+        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, new PaymentSource.Terminal(request.posDeviceId())));
     }
 }

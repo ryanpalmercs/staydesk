@@ -18,6 +18,7 @@ import com.staydesk.repository.PosDeviceRepository
 import com.staydesk.repository.ReusablePaymentCredentialRepository
 import com.staydesk.repository.TerminalTransactionRepository
 import com.staydesk.payment.VoidResult
+import com.staydesk.payment.PaymentSourceResolver
 import spock.lang.Specification
 
 import java.time.LocalDateTime
@@ -32,8 +33,10 @@ class PaymentServiceSpec extends Specification {
     PosDeviceRepository posDeviceRepository = Mock()
     TerminalTransactionRepository terminalTransactionRepository = Mock()
 
+    PaymentSourceResolver paymentSourceResolver = new PaymentSourceResolver(providerFactory, posDeviceRepository)
+
     PaymentService paymentService = new PaymentService(providerFactory, folioPaymentRepository, propertySettingsService,
-            paymentCredentialService, reusablePaymentCredentialRepository, posDeviceRepository, terminalTransactionRepository)
+            paymentCredentialService, reusablePaymentCredentialRepository, paymentSourceResolver, terminalTransactionRepository)
 
     private static FolioPayment capturedRoomPayment(BigDecimal amount) {
         new FolioPayment(5, 1, null, PaymentKind.ROOM, "authorizenet", "txn-1", "4242",

@@ -33,6 +33,8 @@ import com.staydesk.reservation.pricing.StayRequest
 import com.staydesk.exception.CannotCancelException
 import com.staydesk.model.PropertySetting
 import com.staydesk.exception.ManagerApprovalDeniedException
+import com.staydesk.payment.PaymentSource
+import com.staydesk.payment.PaymentSourceResolver
 import spock.lang.Specification
 import spock.lang.Subject
 import spock.lang.Unroll
@@ -87,10 +89,13 @@ class ReservationServiceSpec extends Specification {
 
     TestClock clock = new TestClock()
 
+    // The real resolver over the mocked provider factory and device repository.
+    PaymentSourceResolver paymentSourceResolver = new PaymentSourceResolver(providerFactory, posDeviceRepository)
+
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
-            guestRepository, smsService, emailService, lockPasscodeService, providerFactory, posDeviceRepository, paymentCredentialService,
+            guestRepository, smsService, emailService, lockPasscodeService, providerFactory, paymentSourceResolver, paymentCredentialService,
             piiCipher, reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, managerApprovalService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
@@ -796,7 +801,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 17))
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 17), new PaymentSource.CardOnFile())
 
         then: "the folio is repriced as the 7-night stay"
         1 * stayCharges.reprice({ it.checkOutDate() == LocalDate.of(2026, 7, 17) && it.rateType() == Rate.RateType.WEEKLY_7 }) >> folio
@@ -827,7 +832,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         // 1 added night: 80 room + 25 pet fee
@@ -877,7 +882,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findById(1) >> Optional.of(res)
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 20))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 20), new PaymentSource.CardOnFile())
 
         then:
         thrown(InvalidReservationException)
@@ -891,7 +896,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findById(1) >> Optional.of(res)
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 13))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 13), new PaymentSource.CardOnFile())
 
         then:
         thrown(InvalidReservationException)
@@ -919,7 +924,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 16))
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 16), new PaymentSource.CardOnFile())
 
         then:
         // 390 - 240
@@ -945,7 +950,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         1 * paymentService.chargeStoredCredential({ it.id() == 9 }, _, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 }, _, _)
@@ -964,7 +969,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findOverlapping(3, LocalDate.of(2026, 7, 16), LocalDate.of(2026, 7, 13)) >> [conflicting]
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 16))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 16), new PaymentSource.CardOnFile())
 
         then:
         thrown(DateConflictException)
@@ -983,7 +988,7 @@ class ReservationServiceSpec extends Specification {
         roomTypeAvailabilityRepository.isAvailableForRange(2, LocalDate.of(2026, 7, 13), LocalDate.of(2026, 7, 14), 1) >> false
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         thrown(RoomTypeUnavailableException)
@@ -1006,7 +1011,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         // room-type capacity is never even checked for a Regular Guest
@@ -1032,7 +1037,7 @@ class ReservationServiceSpec extends Specification {
         reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(9) >> []
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         thrown(NoReusableCredentialException)
@@ -1058,7 +1063,7 @@ class ReservationServiceSpec extends Specification {
         reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(9) >> [recordOnlyCredential]
 
         when:
-        reservationService.extendStay(1, LocalDate.of(2026, 7, 14))
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.CardOnFile())
 
         then:
         thrown(NoReusableCredentialException)
@@ -1085,7 +1090,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStayTerminal(1, LocalDate.of(2026, 7, 14), 6)
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.Terminal(6))
 
         then:
         1 * paymentService.chargeCardPresent({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 }, "elavon_cpi", "dev-token-1", _, _)
@@ -1098,7 +1103,7 @@ class ReservationServiceSpec extends Specification {
         posDeviceRepository.findById(6) >> Optional.empty()
 
         when:
-        reservationService.extendStayTerminal(1, LocalDate.of(2026, 7, 16), 6)
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 16), new PaymentSource.Terminal(6))
 
         then:
         thrown(PosDeviceNotFoundException)
@@ -1124,7 +1129,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
-        def result = reservationService.extendStayTerminal(1, LocalDate.of(2026, 7, 14), null)
+        def result = reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.Terminal(null))
 
         then:
         1 * paymentService.chargeCardPresent({ it.id() == 9 }, _, "elavon_cpi_manual", "no-device-record-only", _, _)
@@ -1137,7 +1142,7 @@ class ReservationServiceSpec extends Specification {
         providerFactory.isCardPresentRecordOnly() >> false
 
         when:
-        reservationService.extendStayTerminal(1, LocalDate.of(2026, 7, 16), null)
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 16), new PaymentSource.Terminal(null))
 
         then:
         thrown(CardPresentRecordOnlyDisabledException)
@@ -1167,7 +1172,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> false
 
         when:
-        reservationService.checkIn(1, 5, "cred-1", "token-1")
+        reservationService.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(315)) == 0 }, _, "token-1", _)
@@ -1191,7 +1196,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> true
 
         when:
-        reservationService.checkIn(1, 5, "cred-1", "token-1")
+        reservationService.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
 
         then:
         0 * folioService.postCharge(_, _, _)
@@ -1218,7 +1223,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> false
 
         when:
-        reservationService.checkInTerminal(1, 5, 6)
+        reservationService.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(315)) == 0 }, _, "dev-token-1", _)
@@ -1244,7 +1249,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> true
 
         when:
-        reservationService.checkInTerminal(1, 5, 6)
+        reservationService.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
 
         then:
         0 * folioService.postCharge(_, _, _)
@@ -1269,7 +1274,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> false
 
         when:
-        reservationService.checkIn(1, 5, "cred-1", "token-1")
+        reservationService.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(160)) == 0 }, _, "token-1", _)
@@ -1295,7 +1300,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> true
 
         when:
-        reservationService.checkInTerminal(1, 5, 6)
+        reservationService.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
 
         then:
         0 * folioService.postCharge(_, _, _)
@@ -1315,7 +1320,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> false
 
         when:
-        reservationService.payFullStayNow(1, "token-1")
+        reservationService.payFullStayNow(1, new PaymentSource.Card("token-1"))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(315)) == 0 }, _, "token-1", _)
@@ -1337,7 +1342,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> true
 
         when:
-        reservationService.payFullStayNow(1, "token-1")
+        reservationService.payFullStayNow(1, new PaymentSource.Card("token-1"))
 
         then:
         thrown(StayAlreadySettledException)
@@ -1351,7 +1356,7 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findById(1) >> Optional.of(res)
 
         when:
-        reservationService.payFullStayNow(1, "token-1")
+        reservationService.payFullStayNow(1, new PaymentSource.Card("token-1"))
 
         then:
         thrown(InvalidReservationException)
@@ -1373,7 +1378,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> false
 
         when:
-        reservationService.payFullStayNowTerminal(1, 6)
+        reservationService.payFullStayNow(1, new PaymentSource.Terminal(6))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(315)) == 0 }, _, "dev-token-1", _)
@@ -1397,7 +1402,7 @@ class ReservationServiceSpec extends Specification {
         paymentService.isRoomPaymentSettled(9) >> true
 
         when:
-        reservationService.payFullStayNowTerminal(1, 6)
+        reservationService.payFullStayNow(1, new PaymentSource.Terminal(6))
 
         then:
         thrown(StayAlreadySettledException)
@@ -1769,7 +1774,7 @@ class ReservationServiceSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
 
         when:
-        def result = reservationService.settleWalkInStay(9, "token-1")
+        def result = reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
 
         then:
         // 3 nights x 80 per reservation, across 2 reservations on the shared folio
@@ -1797,7 +1802,7 @@ class ReservationServiceSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
 
         when:
-        def result = reservationService.settleWalkInStayTerminal(9, 6)
+        def result = reservationService.settleWalkInStay(9, new PaymentSource.Terminal(6))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(480)) == 0 }, _, "dev-token-1", null)
@@ -1824,7 +1829,7 @@ class ReservationServiceSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
 
         when:
-        reservationService.settleWalkInStay(9, "token-1")
+        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(569.96)) == 0 }, _, "token-1", null)
@@ -1849,7 +1854,7 @@ class ReservationServiceSpec extends Specification {
         activeOverrides = [override]
 
         when:
-        reservationService.settleWalkInStay(9, "token-1")
+        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
 
         then:
         // 2 nights at the plain $80 base rate, not the $200 override
@@ -2622,5 +2627,34 @@ class ReservationServiceSpec extends Specification {
         0 * managerApprovalService._
         0 * paymentService.refundReservationShare(*_)
         saved.guestCount() == 2
+    }
+
+    // ---------- payment sources ----------
+
+    def "extendStay doesn't take a newly entered online card"() {
+        when:
+        reservationService.extendStay(1, LocalDate.of(2026, 7, 14), new PaymentSource.Card("tok-1"))
+
+        then:
+        thrown(InvalidReservationException)
+        0 * reservationRepository._
+        0 * stayCharges._
+        0 * paymentService._
+    }
+
+    def "checkIn without a room payment is refused up front when the room isn't paid yet"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.ONLINE))
+        paymentService.isRoomPaymentSettled(9) >> false
+
+        when:
+        reservationService.checkIn(1, 3, new PaymentSource.Card("incidentals-tok"), null)
+
+        then:
+        thrown(InvalidReservationException)
+        0 * reservationRepository.assignRoom(*_)
+        0 * reservationRepository.updateReservationStatusToCheckedIn(*_)
+        0 * stayCharges._
+        0 * paymentService.createIncidentalHold(*_)
     }
 }
