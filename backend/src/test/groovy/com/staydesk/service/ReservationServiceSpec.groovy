@@ -1335,4 +1335,21 @@ class ReservationServiceSpec extends Specification {
         0 * paymentService.refundReservationShare(*_)
         saved.guestCount() == 2
     }
+
+    def "an estimate lists what each night costs and why"() {
+        given:
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        activeOverrides = [new RateOverride(3, "NIGHTLY", 1, LocalDate.of(2026, 8, 2), LocalDate.of(2026, 8, 3),
+                BigDecimal.valueOf(120), "Fair week", LocalDateTime.now(), LocalDateTime.now())]
+        folioService.priceExtras(_, _) >> BigDecimal.ZERO
+
+        when:
+        def result = reservationService.estimateTotalWithExtras(Rate.RateType.NIGHTLY, 1, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3), null, [])
+
+        then:
+        result.nights()*.date() == [LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 2)]
+        result.nights()*.amount() == [80, 120]
+        result.nights()*.basis() == ["BASE", "OVERRIDE:Fair week"]
+        result.total() == 200
+    }
 }

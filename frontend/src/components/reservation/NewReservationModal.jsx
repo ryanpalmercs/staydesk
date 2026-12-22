@@ -8,6 +8,7 @@ import AssignRoomModal from "../AssignRoomModal"
 import AcceptJsCardForm from "../AcceptJsCardForm"
 import PaymentMethodStep from "../PaymentMethodStep"
 import GuestStep from "./GuestStep"
+import PriceBreakdown from "./PriceBreakdown"
 import ExtrasPicker from "./ExtrasPicker"
 import PayTimingStep from "./PayTimingStep"
 import StayDetailsFields, { RoomLines, RoomTypeSelect } from "./StayDetailsFields"
@@ -307,6 +308,7 @@ function NewReservationModal({ onSaved, onClose }) {
 
                         <div className="flex flex-col gap-3 px-6 py-4 border-t border-tan flex-shrink-0">
                             {estimate && <p className="text-sm text-black font-medium">Grand Total: ${estimate.total.toFixed(2)}</p>}
+                            {estimate && <PriceBreakdown nights={estimate.nights} />}
 
                             {error && <p className="text-sm text-error">{error}</p>}
 

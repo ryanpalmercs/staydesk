@@ -6,6 +6,7 @@ import { formatGuestName } from "../../utils/guestName"
 import Modal from "../Modal"
 import MoveRoomModal from "../MoveRoomModal"
 import GuestStep from "./GuestStep"
+import PriceBreakdown from "./PriceBreakdown"
 import ManagerApprovalPrompt from "./ManagerApprovalPrompt"
 import ExtrasPicker from "./ExtrasPicker"
 import StayDetailsFields, { roomTypeLabel } from "./StayDetailsFields"
@@ -206,6 +207,7 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
 
                         <div className="flex flex-col gap-3 px-6 py-4 border-t border-tan flex-shrink-0">
                             {estimate && <p className="text-sm text-black font-medium">Grand Total: ${estimate.total.toFixed(2)}</p>}
+                            {estimate && <PriceBreakdown nights={estimate.nights} />}
 
                             {error && <p className="text-sm text-error">{error}</p>}
 

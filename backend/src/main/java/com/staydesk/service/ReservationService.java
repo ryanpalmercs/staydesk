@@ -317,20 +317,20 @@ public class ReservationService {
     /** {@code rateType} is accepted for API compatibility and ignored: the tier comes from the nights. */
     public ReservationEstimateResponse estimateTotal(Rate.RateType rateType, int guestCount, LocalDate checkInDate,
                                                      LocalDate checkOutDate, Integer guestId) {
-        BigDecimal total = quote(checkInDate, checkOutDate, guestCount, null, guestId).total();
+        StayQuote quote = quote(checkInDate, checkOutDate, guestCount, null, guestId);
 
-        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total);
+        return new ReservationEstimateResponse(quote.total(), BigDecimal.ZERO, quote.total(), quote.nights());
     }
 
     public ReservationEstimateResponse estimateTotalWithExtras(Rate.RateType rateType, int guestCount, LocalDate checkInDate,
                                                                LocalDate checkOutDate, Integer guestId,
                                                                List<FolioService.ExtraSelection> extraSelections) {
-        BigDecimal roomTotal = quote(checkInDate, checkOutDate, guestCount, null, guestId).total();
+        StayQuote quote = quote(checkInDate, checkOutDate, guestCount, null, guestId);
 
         long nights = ChronoUnit.DAYS.between(checkInDate, checkOutDate);
-        BigDecimal total = roomTotal.add(folioService.priceExtras(extraSelections, nights));
+        BigDecimal total = quote.total().add(folioService.priceExtras(extraSelections, nights));
 
-        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total);
+        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total, quote.nights());
     }
 
     /**
