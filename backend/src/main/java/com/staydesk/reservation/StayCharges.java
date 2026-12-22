@@ -66,6 +66,7 @@ public class StayCharges {
     }
 
     static final String FORFEITED_FIRST_NIGHT = "FORFEITED FIRST NIGHT";
+    static final String PAPER_PRICE_ADJUSTMENT = "PAPER PRICE ADJUSTMENT";
     static final String NON_REFUNDABLE_UNUSED_NIGHTS = "NON-REFUNDABLE UNUSED NIGHTS";
 
     /** Replaces this reservation's nightly lines with the current quote for its stay. */
@@ -195,6 +196,38 @@ public class StayCharges {
         total = fresh.stream().map(FolioItem::amount).reduce(total, BigDecimal::add);
 
         return folioRepository.save(new Folio(folio.id(), folio.status(), total, folio.paidAt(), folio.createdAt(), now));
+    }
+
+    /**
+     * Makes this reservation's share of its folio total {@code target}, by posting one adjustment
+     * line for the difference from what's posted now. Used for a stay recorded on paper, whose
+     * price may not match the system's. The adjustment is kept when the stay is repriced later
+     * (an extension, a guest count change), so the paper price still applies to the original
+     * nights and anything added is priced by the rules.
+     */
+    @Transactional
+    public Folio setStayTotal(Reservation reservation, BigDecimal target) {
+        Folio folio = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+
+        if (folio.status() != Folio.FolioStatus.OPEN) {
+            throw new FolioClosedException();
+        }
+
+        BigDecimal current = ownedBy(reservation, folioItemRepository.findByFolioId(folio.id())).stream()
+                                                                                              .map(FolioItem::amount)
+                                                                                              .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal difference = target.subtract(current);
+
+        if (difference.signum() == 0) {
+            return folio;
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        folioItemRepository.save(new FolioItem(0, folio.id(), PAPER_PRICE_ADJUSTMENT, difference, FolioItem.FolioItemType.CHARGE,
+                null, null, now, now, reservation.id()));
+
+        return folioRepository.save(new Folio(folio.id(), folio.status(), folio.total().add(difference), folio.paidAt(),
+                folio.createdAt(), now));
     }
 
     /**

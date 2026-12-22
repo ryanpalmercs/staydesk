@@ -31,6 +31,7 @@ import BookingPage from './pages/BookingPage'
 import RemoteCheckInPage from './pages/RemoteCheckInPage'
 import PendingIncidentChargesPage from './pages/PendingIncidentChargesPage'
 import BacklogCheckInPage from './pages/BacklogCheckInPage'
+import PaperStayPage from './pages/PaperStayPage'
 import CalendarPage from './pages/CalendarPage'
 
 const HOTJAR_ID = import.meta.env.VITE_HOTJAR_ID
@@ -131,6 +132,7 @@ export default function App() {
                                                 <Route path="/reports" element={<ReportsPage />} />
                                                 <Route path="/rooms/:id/access-log" element={<RoomAccessLogPage />} />
                                                 <Route path="/backlog-check-in" element={<BacklogCheckInPage />} />
+                                                <Route path="/paper-stay" element={<PaperStayPage />} />
                                             </Route>
                                         </Route>
                                         <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'MANAGER']} />}>

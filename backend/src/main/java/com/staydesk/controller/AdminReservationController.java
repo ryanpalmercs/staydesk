@@ -3,6 +3,7 @@ package com.staydesk.controller;
 import com.staydesk.model.Reservation;
 import com.staydesk.model.dto.SyncFoliosResult;
 import com.staydesk.model.request.BacklogCheckInRequest;
+import com.staydesk.model.request.PaperStayRequest;
 import com.staydesk.service.ReservationService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -31,6 +32,15 @@ public class AdminReservationController {
      * call. For bringing Staydesk back in line with reality after staff have been operating
      * off paper (e.g. a system outage).
      */
+    /**
+     * Enters a guest who checked in on paper and is still staying: checked in to their room, the
+     * stay posted at the price charged on paper, and payment recorded as made outside the system.
+     */
+    @PostMapping("/paper-stay")
+    public ResponseEntity<Reservation> recordPaperStay(@Valid @RequestBody PaperStayRequest request) {
+        return ResponseEntity.ok(reservationService.recordPaperStay(request));
+    }
+
     @PostMapping("/backlog-check-in")
     public ResponseEntity<Reservation> backlogCheckIn(@Valid @RequestBody BacklogCheckInRequest request) {
         return ResponseEntity.ok(reservationService.backlogCheckIn(request));

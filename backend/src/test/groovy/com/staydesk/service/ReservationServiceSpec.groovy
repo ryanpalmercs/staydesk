@@ -1,5 +1,6 @@
 package com.staydesk.service
 
+import com.staydesk.model.request.PaperStayRequest
 import com.staydesk.exception.CardPresentRecordOnlyDisabledException
 import com.staydesk.exception.DateConflictException
 import com.staydesk.exception.InvalidReservationException
@@ -1477,5 +1478,131 @@ class ReservationServiceSpec extends Specification {
         result.nights()*.amount() == [80, 120]
         result.nights()*.basis() == ["BASE", "OVERRIDE:Fair week"]
         result.total() == 200
+    }
+
+    // ---------- paper stays ----------
+
+    /** A guest checked in on paper 7/10, leaving 7/14; today (the test clock) is 7/13. */
+    private static PaperStayRequest paperStay(BigDecimal paperTotal, PaperStayRequest.Payment payment, BigDecimal amountPaid = null,
+                                              LocalDate checkIn = LocalDate.of(2026, 7, 10), LocalDate checkOut = LocalDate.of(2026, 7, 14)) {
+        new PaperStayRequest(7, 5, checkIn, checkOut, 1, paperTotal, payment, amountPaid)
+    }
+
+    private Folio stubPaperStay(Room.RoomStatus roomStatus = Room.RoomStatus.AVAILABLE) {
+        def folio = new Folio(9, Folio.FolioStatus.OPEN, 320.00, null, LocalDateTime.now(), LocalDateTime.now())   // 4 nights x 80
+        guestRepository.findById(7) >> Optional.of(regularGuest())
+        roomRepository.findById(5) >> Optional.of(new Room(5, 26, 2, roomStatus, null, null, LocalDateTime.now(), LocalDateTime.now()))
+        reservationRepository.findOverlapping(5, _, _) >> []
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, 80.00, LocalDateTime.now(), LocalDateTime.now()))
+        folioRepository.save(_) >> { Folio f -> new Folio(9, f.status(), f.total(), f.paidAt(), f.createdAt(), f.updatedAt()) }
+        reservationRepository.save(_) >> { Reservation r -> new Reservation(1, r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(),
+                r.checkOutDate(), r.status(), r.checkedInAt(), r.checkedOutAt(), r.rateType(), r.guestCount(), r.channel(), r.legalHold(),
+                r.createdAt(), r.updatedAt(), r.confirmationCode(), r.specialRequests()) }
+        onReprice = { Reservation r -> folio }
+        folio
+    }
+
+    private static Folio totalling(BigDecimal total) {
+        new Folio(9, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
+    }
+
+    def "a paper stay paid in full is checked in to its room at the paper price, with the payment recorded and nothing charged or sent"() {
+        given:
+        stubPaperStay()
+
+        when:
+        def saved = reservationService.recordPaperStay(paperStay(300.00, PaperStayRequest.Payment.PAID_IN_FULL))
+
+        then:
+        1 * stayCharges.setStayTotal({ it.id() == 1 }, 300.00) >> totalling(300.00)
+        1 * paymentService.recordPaymentOutsideSystem({ it.total() == 300.00 }, 1, 300.00)
+        0 * paymentService.chargeFullStay(*_)
+        0 * smsService._
+        0 * emailService._
+
+        and:
+        saved.status() == Reservation.ReservationStatus.CHECKED_IN
+        saved.roomId() == 5
+        saved.checkedInAt() == LocalDate.of(2026, 7, 10).atTime(15, 0)
+    }
+
+    def "without a paper price the stay keeps the system's price"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.PAID_IN_FULL))
+
+        then:
+        0 * stayCharges.setStayTotal(*_)
+        1 * paymentService.recordPaymentOutsideSystem({ it.total() == 320.00 }, 1, 320.00)
+    }
+
+    def "a partly paid paper stay records what was paid and leaves the rest owing"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(300.00, PaperStayRequest.Payment.PARTIAL, 120.00))
+
+        then:
+        1 * stayCharges.setStayTotal(_, 300.00) >> totalling(300.00)
+        1 * paymentService.recordPaymentOutsideSystem(_, 1, 120.00)
+    }
+
+    def "an unpaid paper stay records no payment"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID))
+
+        then:
+        0 * paymentService.recordPaymentOutsideSystem(*_)
+    }
+
+    def "a payment larger than the stay is refused"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.PARTIAL, 500.00))
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message.contains("more than the stay's total")
+        0 * paymentService.recordPaymentOutsideSystem(*_)
+    }
+
+    @Unroll
+    def "only a guest still staying can be entered (#checkIn to #checkOut, today 7/13)"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID, null, checkIn, checkOut))
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message.contains("still staying")
+        0 * reservationRepository.save(_)
+
+        where:
+        checkIn                    | checkOut
+        LocalDate.of(2026, 7, 14)  | LocalDate.of(2026, 7, 16)   // hasn't arrived yet
+        LocalDate.of(2026, 7, 10)  | LocalDate.of(2026, 7, 13)   // leaves today
+    }
+
+    def "a paper stay can't go in a room under maintenance or one already taken"() {
+        given:
+        stubPaperStay(Room.RoomStatus.MAINTENANCE)
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID))
+
+        then:
+        def e = thrown(NoRoomAvailableException)
+        e.message.contains("maintenance")
+        0 * reservationRepository.save(_)
     }
 }

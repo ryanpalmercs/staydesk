@@ -113,9 +113,9 @@ export default function Layout() {
                                 <DollarSign size={18} />
                                 <span>Payroll</span>
                             </NavLink>
-                            <NavLink to="/backlog-check-in" className={({ isActive }) => isActive ? 'active' : ''} onClick={closeDrawer}>
+                            <NavLink to="/paper-stay" className={({ isActive }) => isActive ? 'active' : ''} onClick={closeDrawer}>
                                 <ClipboardList size={18} />
-                                <span>Backlog Check-In</span>
+                                <span>Enter Paper Stay</span>
                             </NavLink>
                         </>
                     )}

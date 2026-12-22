@@ -24,6 +24,9 @@ import com.staydesk.model.ManagerApprovalRecord;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.dto.SyncFoliosResult;
 import com.staydesk.model.request.BacklogCheckInRequest;
+import com.staydesk.model.request.PaperStayRequest;
+import com.staydesk.exception.GuestNotFoundException;
+import com.staydesk.exception.NoRoomAvailableException;
 import com.staydesk.payment.PaymentSource;
 import com.staydesk.payment.PaymentSourceResolver;
 import com.staydesk.provider.ProviderFactory;
@@ -540,6 +543,72 @@ public class ReservationService {
 
         // What check-in will charge for the room: the balance still owed, if any.
         return new CheckInEstimateResponse(due, due.signum() > 0);
+    }
+
+    /**
+     * Enters a guest who checked in on paper and is still staying (checked in on or before today,
+     * leaving after today), so the system matches reality. The stay is checked in to the room,
+     * its nights are posted, and the folio carries the price charged on paper if one is given.
+     * Payment is recorded as made outside the system: in full, in part (the rest is collected
+     * later with Settle Stay), or not yet. No card is charged, and no door code or message is
+     * sent; the guest already has their key.
+     */
+    @Transactional
+    public Reservation recordPaperStay(PaperStayRequest request) {
+        LocalDate today = LocalDate.now(clock);
+
+        if (!request.checkOutDate().isAfter(request.checkInDate())) {
+            throw new InvalidReservationException("Check-out must be after check-in.");
+        }
+
+        if (request.checkInDate().isAfter(today) || !request.checkOutDate().isAfter(today)) {
+            throw new InvalidReservationException("Only a guest who's still staying can be entered here: checked in on or before today, "
+                    + "checking out after today. Book a future stay the usual way.");
+        }
+
+        guestRepository.findById(request.guestId()).orElseThrow(GuestNotFoundException::new);
+        Room room = roomRepository.findById(request.roomId()).orElseThrow(RoomNotFoundException::new);
+
+        if (room.status() == Room.RoomStatus.MAINTENANCE) {
+            throw new NoRoomAvailableException("Room " + room.roomNumber() + " is marked for maintenance.");
+        }
+
+        if (!reservationRepository.findOverlapping(room.id(), request.checkOutDate(), request.checkInDate()).isEmpty()) {
+            throw new NoRoomAvailableException("Room " + room.roomNumber() + " already has a stay on those dates.");
+        }
+
+        StayQuote quote = quote(request.checkInDate(), request.checkOutDate(), request.guestCount(), room.roomTypeId(),
+                request.guestId());
+        LocalDateTime now = LocalDateTime.now();
+
+        Folio folio = folioRepository.save(new Folio(0, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, now, now));
+
+        Reservation saved = reservationRepository.save(new Reservation(0, folio.id(), request.guestId(), room.id(), room.roomTypeId(),
+                request.checkInDate(), request.checkOutDate(), Reservation.ReservationStatus.CHECKED_IN,
+                request.checkInDate().atTime(STANDARD_CHECK_IN_HOUR, 0), null, quote.tier(), request.guestCount(),
+                Reservation.Channel.WALK_IN, false, now, now, generateUniqueConfirmationCode(), null));
+
+        folio = stayCharges.reprice(saved);
+
+        if (request.paperTotal() != null) {
+            folio = stayCharges.setStayTotal(saved, request.paperTotal());
+        }
+
+        BigDecimal paidOnPaper = switch (request.payment()) {
+            case PAID_IN_FULL -> folio.total();
+            case PARTIAL -> request.amountPaid();
+            case UNPAID -> BigDecimal.ZERO;
+        };
+
+        if (paidOnPaper.compareTo(folio.total()) > 0) {
+            throw new InvalidReservationException("The amount paid is more than the stay's total.");
+        }
+
+        if (paidOnPaper.signum() > 0) {
+            paymentService.recordPaymentOutsideSystem(folio, saved.id(), paidOnPaper);
+        }
+
+        return saved;
     }
 
     @Transactional
