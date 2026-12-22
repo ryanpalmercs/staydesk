@@ -3,7 +3,14 @@ import { assignRoom, moveRoom } from "../api/reservationApi"
 import { getAvailableRooms } from "../api/roomApi"
 import { getRoomTypes } from "../api/roomTypeApi"
 import { todayStr } from "./DateNavHeader"
+import { addDaysIso } from "../utils/date"
 import Modal from "./Modal"
+
+// The server's reason for a failure, when it sent one as plain text.
+function errorMessage(err, fallback) {
+    const body = err?.response?.data
+    return typeof body === 'string' && body.trim() ? body : fallback
+}
 
 // Relocates a guest to a different physical room - same type or a different one (e.g. a flooded
 // room forcing a move to whatever's actually available). Room type defaults to the reservation's
@@ -15,6 +22,7 @@ function MoveRoomModal({ reservation, onSaved, onClose }) {
     const [roomTypeId, setRoomTypeId] = useState(reservation.roomTypeId)
     const [rooms, setRooms] = useState([])
     const [roomId, setRoomId] = useState('')
+    const [roomsError, setRoomsError] = useState(null)
     const [error, setError] = useState(null)
     const [submitting, setSubmitting] = useState(false)
 
@@ -24,11 +32,18 @@ function MoveRoomModal({ reservation, onSaved, onClose }) {
 
     useEffect(() => {
         setRoomId('')
+        setRoomsError(null)
         const startDate = reservation.status === 'CHECKED_IN' ? todayStr() : reservation.checkInDate
-        getAvailableRooms(roomTypeId, startDate, reservation.checkOutDate)
+        // A guest still here past their checkout date only needs the room from tonight.
+        const endDate = !startDate || reservation.checkOutDate > startDate ? reservation.checkOutDate : addDaysIso(startDate, 1)
+        getAvailableRooms(roomTypeId, startDate, endDate)
             .then(res => setRooms((res.data ?? []).filter(room => room.id !== reservation.roomId)))
-            .catch(() => setRooms([]))
-    }, [roomTypeId, reservation.checkOutDate, reservation.roomId])
+            .catch(err => {
+                // A failed lookup isn't the same as a full motel; say which it is.
+                setRooms([])
+                setRoomsError(errorMessage(err, 'Couldn\'t load available rooms. Try again.'))
+            })
+    }, [roomTypeId, reservation.status, reservation.checkInDate, reservation.checkOutDate, reservation.roomId])
 
     async function handleSubmit(e) {
         e.preventDefault()
@@ -40,7 +55,9 @@ function MoveRoomModal({ reservation, onSaved, onClose }) {
             const res = await action(reservation.id, Number(roomId))
             onSaved(res.data)
         } catch (err) {
-            setError(err.response?.status === 409 ? 'That room is no longer available.' : 'Failed to move room.')
+            // The server says why (maintenance, not free for these dates, already in that room).
+            const fallback = err.response?.status === 409 ? 'That room is no longer available.' : 'Failed to move room.'
+            setError(errorMessage(err, fallback))
         }
 
         setSubmitting(false)
@@ -68,8 +85,11 @@ function MoveRoomModal({ reservation, onSaved, onClose }) {
                             <option key={room.id} value={room.id}>Room {room.roomNumber}</option>
                         ))}
                     </select>
-                    {rooms.length === 0 && (
-                        <p className="text-sm text-muted mt-1">No other rooms of this type are currently available.</p>
+                    {roomsError && <p className="text-sm text-error mt-1">{roomsError}</p>}
+                    {!roomsError && rooms.length === 0 && (
+                        <p className="text-sm text-muted mt-1">
+                            No other rooms of this type are free for these dates. Try a different room type above.
+                        </p>
                     )}
                 </div>
 

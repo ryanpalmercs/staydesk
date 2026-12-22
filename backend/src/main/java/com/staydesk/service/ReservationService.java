@@ -505,37 +505,6 @@ public class ReservationService {
     }
 
     /**
-     * Lets staff assign a specific room to a CONFIRMED reservation ahead of check-in (e.g. a phone
-     * or future-dated walk-in booking), without any of check-in's side effects - no charge, no
-     * incidentals hold, no lock passcode. Re-assignable, and the room doesn't have to match the
-     * reservation's current room type - editing a booking to a different type re-points roomTypeId
-     * at whichever room actually gets picked, same as moveRoom does for a CHECKED_IN guest.
-     */
-    @Transactional
-    public Reservation assignRoom(int id, int newRoomId) {
-        Reservation reservation = reservationRepository.findById(id)
-                                                       .orElseThrow(ReservationNotFoundException::new);
-
-        if (reservation.status() != Reservation.ReservationStatus.CONFIRMED) {
-            throw new InvalidReservationException();
-        }
-
-        Room newRoom = roomRepository.findById(newRoomId).orElseThrow(RoomNotFoundException::new);
-
-        boolean available = roomRepository.findAvailableOfType(newRoom.roomTypeId(), reservation.checkOutDate(), reservation.checkInDate(), id)
-                                          .stream()
-                                          .anyMatch(r -> r.id() == newRoom.id());
-
-        if (!available) {
-            throw new NoRoomAvailableException();
-        }
-
-        reservationRepository.moveRoom(id, newRoom.id(), newRoom.roomTypeId());
-
-        return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-    }
-
-    /**
      * Checks a guest in: assigns the room, reprices the stay, charges the room if it isn't paid
      * yet, and places the incidentals hold. {@code roomPayment} may be null when the room is
      * already paid (online and remote check-in bookings); it's required otherwise.
@@ -753,55 +722,6 @@ public class ReservationService {
         }
 
         return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-    }
-
-    /**
-     * Relocates an already-CHECKED_IN guest to a different physical room - same type or a
-     * different one (e.g. a flooded room forcing a move to whatever's actually available).
-     * Folio/pricing is untouched: the guest keeps what they already agreed to pay, they're just
-     * physically somewhere else now. The old room's door passcode is revoked and a new one issued
-     * for the new room, same as check-in does.
-     */
-    @Transactional
-    public Reservation moveRoom(int id, int newRoomId) {
-        Reservation reservation = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-
-        if (reservation.status() != Reservation.ReservationStatus.CHECKED_IN) {
-            throw new InvalidReservationException();
-        }
-
-        if (reservation.roomId() != null && reservation.roomId() == newRoomId) {
-            throw new InvalidReservationException();
-        }
-
-        Room newRoom = roomRepository.findById(newRoomId).orElseThrow(RoomNotFoundException::new);
-
-        boolean available = roomRepository.findAvailableOfType(newRoom.roomTypeId(), reservation.checkOutDate(), LocalDate.now(), id)
-                                          .stream()
-                                          .anyMatch(r -> r.id() == newRoom.id());
-
-        if (!available) {
-            throw new NoRoomAvailableException();
-        }
-
-        lockPasscodeService.revokePasscodes(id);
-        reservationRepository.moveRoom(id, newRoom.id(), newRoom.roomTypeId());
-
-        Reservation moved = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
-
-        LockPasscodeService.PasscodeResult passcodeResult = lockPasscodeService.issuePasscode(moved, newRoom);
-
-        if (passcodeResult.outcome() == LockPasscodeService.PasscodeResult.Outcome.ISSUED && moved.guestId() != null) {
-            guestRepository.findById(moved.guestId()).ifPresent(guest -> {
-                if (guest.smsConsent()) {
-                    smsService.sendCheckInComplete(guest, newRoom.roomNumber(), passcodeResult.passcode());
-                }
-
-                emailService.sendCheckInComplete(guest, newRoom.roomNumber(), passcodeResult.passcode());
-            });
-        }
-
-        return moved;
     }
 
     private record ExtendStayContext(Reservation reservation, Reservation extended, Folio folio, BigDecimal chargeAmount,

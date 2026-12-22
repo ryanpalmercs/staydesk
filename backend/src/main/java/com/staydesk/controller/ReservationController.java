@@ -1,6 +1,7 @@
 package com.staydesk.controller;
 
 import com.staydesk.payment.PaymentSource;
+import com.staydesk.reservation.RoomAssignment;
 import com.staydesk.exception.AlreadyCheckedInException;
 import com.staydesk.exception.AlreadyCheckedOutException;
 import com.staydesk.exception.CannotCancelException;
@@ -70,10 +71,13 @@ public class ReservationController {
 
     private final ReservationRepository reservationRepository;
     private final ReservationService reservationService;
+    private final RoomAssignment roomAssignment;
 
-    public ReservationController(ReservationRepository reservationRepository, ReservationService reservationService) {
+    public ReservationController(ReservationRepository reservationRepository, ReservationService reservationService,
+                                 RoomAssignment roomAssignment) {
         this.reservationRepository = reservationRepository;
         this.reservationService = reservationService;
+        this.roomAssignment = roomAssignment;
     }
 
     @GetMapping
@@ -177,30 +181,16 @@ public class ReservationController {
     public ResponseEntity<Reservation> assignRoom(@PathVariable Integer id, @RequestBody AssignRoomRequest request) {
         LOGGER.info("Assigning room {} to reservation {}", request.roomId(), id);
 
-        try {
-            return ResponseEntity.ok(reservationService.assignRoom(id, request.roomId()));
-        } catch (ReservationNotFoundException e) {
-            return ResponseEntity.notFound().build();
-        } catch (NoRoomAvailableException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).build();
-        } catch (InvalidReservationException e) {
-            return ResponseEntity.badRequest().build();
-        }
+        // Errors carry a reason staff can act on; the global handler returns it.
+        return ResponseEntity.ok(roomAssignment.assign(id, request.roomId()));
     }
 
     @PutMapping("{id}/move-room")
     public ResponseEntity<Reservation> moveRoom(@PathVariable Integer id, @RequestBody MoveRoomRequest request) {
         LOGGER.info("Moving reservation {} to room {}", id, request.roomId());
 
-        try {
-            return ResponseEntity.ok(reservationService.moveRoom(id, request.roomId()));
-        } catch (ReservationNotFoundException | RoomNotFoundException e) {
-            return ResponseEntity.notFound().build();
-        } catch (NoRoomAvailableException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).build();
-        } catch (InvalidReservationException e) {
-            return ResponseEntity.badRequest().build();
-        }
+        // Errors carry a reason staff can act on; the global handler returns it.
+        return ResponseEntity.ok(roomAssignment.assign(id, request.roomId()));
     }
 
     @PostMapping("{id}/check-in")
