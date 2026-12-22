@@ -93,6 +93,11 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
     }
 
+    @ExceptionHandler({AlreadyCheckedInException.class, AlreadyCheckedOutException.class, CannotCancelException.class})
+    public ResponseEntity<String> handleStatusConflict(RuntimeException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());
+    }
+
     @ExceptionHandler(ManagerApprovalDeniedException.class)
     public ResponseEntity<String> handleManagerApprovalDeniedException(ManagerApprovalDeniedException ex) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ex.getMessage());

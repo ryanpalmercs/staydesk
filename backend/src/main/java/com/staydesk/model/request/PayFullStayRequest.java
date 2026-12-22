@@ -1,4 +1,7 @@
 package com.staydesk.model.request;
 
-public record PayFullStayRequest(String roomPaymentMethodId) {
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+
+public record PayFullStayRequest(@NotNull @Valid PaymentSourceRequest payment) {
 }

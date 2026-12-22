@@ -1,6 +1,5 @@
 package com.staydesk.controller;
 
-import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.ExtraNotFoundException;
 import com.staydesk.exception.FolioClosedException;
 import com.staydesk.exception.FolioNotFoundException;
@@ -15,7 +14,6 @@ import com.staydesk.model.request.ChargeExtraTerminalRequest;
 import com.staydesk.model.Folio;
 import com.staydesk.model.FolioItem;
 import com.staydesk.model.request.SettleStayRequest;
-import com.staydesk.model.request.SettleStayTerminalRequest;
 import com.staydesk.repository.FolioItemRepository;
 import com.staydesk.repository.FolioPaymentRepository;
 import com.staydesk.repository.FolioRepository;
@@ -23,6 +21,7 @@ import com.staydesk.repository.ReservationRepository;
 import com.staydesk.service.FolioService;
 import com.staydesk.service.PaymentService;
 import com.staydesk.service.ReservationService;
+import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -194,14 +193,8 @@ public class FolioController {
     }
 
     @PostMapping("{folioId}/settle-stay")
-    public ResponseEntity<Folio> settleStay(@PathVariable Integer folioId, @RequestBody SettleStayRequest request) {
-        LOGGER.info("Setting walk-in stay for folio {}", folioId);
-        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, new PaymentSource.Card(request.roomPaymentMethodId())));
-    }
-
-    @PostMapping("{folioId}/settle-stay/terminal")
-    public ResponseEntity<Folio> settleStayTerminal(@PathVariable Integer folioId, @RequestBody SettleStayTerminalRequest request) {
-        LOGGER.info("Setting walk-in stay via terminal for folio {}", folioId);
-        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, new PaymentSource.Terminal(request.posDeviceId())));
+    public ResponseEntity<Folio> settleStay(@PathVariable Integer folioId, @Valid @RequestBody SettleStayRequest request) {
+        LOGGER.info("Settling walk-in stay for folio {}", folioId);
+        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, request.payment().toPaymentSource()));
     }
 }
