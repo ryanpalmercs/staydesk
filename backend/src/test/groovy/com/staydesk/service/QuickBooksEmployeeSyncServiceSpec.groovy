@@ -1,5 +1,7 @@
 package com.staydesk.service
 
+import com.staydesk.feature.Feature
+import com.staydesk.feature.FeatureFlags
 import com.staydesk.exception.PayrollSyncException
 import com.staydesk.model.ContactInfo
 import com.staydesk.model.Employee
@@ -18,7 +20,8 @@ class QuickBooksEmployeeSyncServiceSpec extends Specification {
     EmployeeTypeRepository employeeTypeRepository = Mock()
     QuickBooksClient quickBooksClient = Mock()
 
-    QuickBooksEmployeeSyncService service = new QuickBooksEmployeeSyncService(employeeRepository, employeeTypeRepository, quickBooksClient)
+    QuickBooksEmployeeSyncService service = new QuickBooksEmployeeSyncService(employeeRepository, employeeTypeRepository, quickBooksClient,
+            FeatureFlags.with(Feature.QUICKBOOKS_PAYROLL))
 
     def setup() {
         // Spock's default response for an unstubbed Optional-returning method is null, not

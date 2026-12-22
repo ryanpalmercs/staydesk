@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.model.Reservation;
 import com.staydesk.model.dto.RemoteCheckInSummary;
 import com.staydesk.model.request.RemoteCheckInCompleteRequest;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+@RequiresFeature(Feature.REMOTE_CHECKIN)
 @RestController
 @RequestMapping("/public/remote-check-in")
 public class RemoteCheckInController {

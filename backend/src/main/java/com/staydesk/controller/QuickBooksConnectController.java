@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.model.QuickBooksAuthorizeUrlResponse;
 import com.staydesk.model.QuickBooksStatusResponse;
 import com.staydesk.payroll.quickbooks.QuickBooksAuthService;
@@ -21,6 +23,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 
+@RequiresFeature(Feature.QUICKBOOKS_PAYROLL)
 @RestController
 public class QuickBooksConnectController {
     private static final Logger LOGGER = LoggerFactory.getLogger(QuickBooksConnectController.class);

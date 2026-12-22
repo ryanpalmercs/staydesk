@@ -1,5 +1,7 @@
 package com.staydesk.service;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.FeatureFlags;
 import com.staydesk.reservation.ReservationLifecycle;
 import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.GuestNotFoundException;
@@ -50,8 +52,7 @@ import java.util.List;
  * Reservation status flow is CONFIRMED -> CHECKED_IN, same as WALK_IN/PHONE -- remote check-in is
  * just another path to CHECKED_IN, not a distinct status.
  *
- * Gated behind remote-checkin.enabled (REMOTE_CHECKIN_ENABLED env var, off by default, same
- * pattern as payment.card-present.record-only) until the Sifely locks are installed in every
+ * Gated behind REMOTE_CHECKIN_ENABLED ({@link Feature#REMOTE_CHECKIN}, off by default) until the Sifely locks are installed in every
  * room -- completion issues a door code, which can't work on a room with no lock yet.
  */
 @Service
@@ -76,7 +77,7 @@ public class RemoteCheckInService {
                                 ReservationRepository reservationRepository, RoomRepository roomRepository,
                                 RoomTypeRepository roomTypeRepository, GuestRepository guestRepository,
                                 ReservationLifecycle reservationLifecycle, SmsService smsService, EmailService emailService,
-                                @Value("${remote-checkin.enabled:false}") boolean remoteCheckInEnabled) {
+                                FeatureFlags featureFlags) {
         this.remoteCheckInTokenRepository = remoteCheckInTokenRepository;
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
@@ -85,7 +86,7 @@ public class RemoteCheckInService {
         this.reservationLifecycle = reservationLifecycle;
         this.smsService = smsService;
         this.emailService = emailService;
-        this.remoteCheckInEnabled = remoteCheckInEnabled;
+        this.remoteCheckInEnabled = featureFlags.isEnabled(Feature.REMOTE_CHECKIN);
     }
 
     private static String hashToken(String rawToken) {

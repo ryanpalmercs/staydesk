@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.model.PayrollSyncResponse;
 import com.staydesk.model.QuickBooksEmployeeSyncResponse;
 import com.staydesk.model.request.PayrollSyncRequest;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+@RequiresFeature(Feature.QUICKBOOKS_PAYROLL)
 @RestController
 @RequestMapping("/admin/payroll")
 public class PayrollSyncController {

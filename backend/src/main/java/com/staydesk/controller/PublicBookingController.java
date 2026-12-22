@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.exception.AddOnNotGuestBookableException;
 import com.staydesk.exception.BookingBlockedException;
 import com.staydesk.exception.PetFriendlyRequiredException;
@@ -49,6 +51,7 @@ import java.util.List;
  * ReservationController -- those expose full internal CRUD and guest PII to any staff JWT, which
  * is not appropriate for a public, unauthenticated caller.
  */
+@RequiresFeature(Feature.ONLINE_BOOKING)
 @RestController
 @RequestMapping("/public")
 public class PublicBookingController {
@@ -82,11 +85,14 @@ public class PublicBookingController {
         this.rateLimiter = rateLimiter;
     }
 
+    // The redesigned Welcome page shows room types and rates too.
+    @RequiresFeature({Feature.ONLINE_BOOKING, Feature.WELCOME_PAGE})
     @GetMapping("/room-types")
     public List<RoomType> getRoomTypes() {
         return roomTypeRepository.findAllWithAtLeastOneRoom();
     }
 
+    @RequiresFeature({Feature.ONLINE_BOOKING, Feature.WELCOME_PAGE})
     @GetMapping("/rates")
     public List<Rate> getRates() {
         return rateRepository.findAll();

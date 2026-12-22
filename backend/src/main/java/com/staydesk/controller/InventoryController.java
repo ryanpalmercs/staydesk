@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.model.InventoryItem;
 import com.staydesk.model.dto.InventoryBoardRowDto;
 import com.staydesk.model.request.CreateInventoryItemRequest;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.UUID;
 
+@RequiresFeature(Feature.INVENTORY)
 @RestController
 @RequestMapping("/inventory")
 public class InventoryController {
