@@ -38,9 +38,11 @@ export default defineConfig({
         {
             command: 'bash e2e/start-backend.sh',
             url: 'http://localhost:8080/actuator/health',
-            timeout: 180_000,
+            // A cold Gradle on CI takes a while to compile and boot.
+            timeout: process.env.CI ? 420_000 : 180_000,
             reuseExistingServer: true,
-            stdout: 'ignore',
+            // Backend logs are kept on CI, where there's no other way to see why it failed.
+            stdout: process.env.CI ? 'pipe' : 'ignore',
             stderr: 'pipe'
         },
         {

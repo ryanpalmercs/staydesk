@@ -230,7 +230,9 @@ jobs:
             --title "Promote to beta — testing week starts today" \
             --label "infra" \
             --assignee "ryanpalmercs" \
-            --body "Two-week release cycle: today starts the beta testing week. Merge the current release lane into \`develop\`, then promote \`develop\` into \`beta\` when ready. Production release is scheduled for next Tuesday."
+            --body "Two-week release cycle: today starts the beta testing week. Merge the current release lane into \`develop\`, then promote \`develop\` into \`beta\` when ready. Production release is scheduled for next Tuesday.
+
+          - [ ] The **Smoke tests** check passed on the lane -> develop and develop -> beta PRs"
 
   check-promotion-status:
     runs-on: ubuntu-latest
@@ -295,4 +297,6 @@ jobs:
             --title "Merge beta into master before tomorrow's release" \
             --label "infra" \
             --assignee "ryanpalmercs" \
-            --body "Tomorrow is a scheduled production release, but \`beta\` hasn't been merged into \`master\` yet. Merge the beta -> master PR today, or tomorrow's scheduled release will have nothing new to deploy and will skip itself."
+            --body "Tomorrow is a scheduled production release, but \`beta\` hasn't been merged into \`master\` yet. Merge the beta -> master PR today, or tomorrow's scheduled release will have nothing new to deploy and will skip itself.
+
+          - [ ] The **Smoke tests** check passed on the beta -> master PR"
