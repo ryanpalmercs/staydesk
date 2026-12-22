@@ -5,7 +5,6 @@ import EditReservationModal from './EditReservationModal'
 
 vi.mock('../../api/reservationApi', () => ({
     updateReservation: vi.fn(),
-    shortenStay: vi.fn(),
     getReservationEstimateWithExtras: vi.fn()
 }))
 vi.mock('../../api/roomTypeApi', () => ({ getRoomTypes: vi.fn(), getUnavailableRoomTypeIds: vi.fn() }))
@@ -23,7 +22,7 @@ vi.mock('../ReservationDatePicker', () => ({
     )
 }))
 
-import { updateReservation, shortenStay, getReservationEstimateWithExtras } from '../../api/reservationApi'
+import { updateReservation, getReservationEstimateWithExtras } from '../../api/reservationApi'
 import { getRoomTypes } from '../../api/roomTypeApi'
 import { getRoom } from '../../api/roomApi'
 import { getGuests } from '../../api/guestApi'
@@ -123,12 +122,11 @@ describe('EditReservationModal', () => {
             await user.click(screen.getByRole('button', { name: 'Approve' }))
         }
 
-        it('asks for a manager when the server says so, then shortens the stay with their approval', async () => {
+        it('asks for a manager when the server says so, then re-sends the shorter stay with their approval', async () => {
             const user = userEvent.setup()
             const onSaved = vi.fn()
             pickRange = { checkInDate: '2026-07-10', checkOutDate: '2026-07-12' }
-            updateReservation.mockRejectedValueOnce(NEEDS_MANAGER)
-            shortenStay.mockResolvedValue({ data: {} })
+            updateReservation.mockRejectedValueOnce(NEEDS_MANAGER).mockResolvedValue({ data: {} })
             render(<EditReservationModal reservation={BOOKED} onSaved={onSaved} onClose={vi.fn()} />)
 
             await user.click(await screen.findByRole('button', { name: 'Pick dates' }))
@@ -137,16 +135,15 @@ describe('EditReservationModal', () => {
             expect(await screen.findByText(/needs a manager's approval/)).toBeInTheDocument()
             await approveAs(user, 'manager1', '1234')
 
-            await waitFor(() => expect(shortenStay).toHaveBeenCalledWith(1, '2026-07-12', 'manager1', '1234'))
-            expect(updateReservation).toHaveBeenCalledTimes(1)
+            await waitFor(() => expect(updateReservation).toHaveBeenCalledTimes(2))
+            expect(updateReservation.mock.calls[1][1]).toMatchObject({ checkOutDate: '2026-07-12', approverUsername: 'manager1', approverPin: '1234' })
             expect(onSaved).toHaveBeenCalled()
         })
 
-        it('saves other changes under the same approval after shortening', async () => {
+        it('saves shortening and other changes in a single approved save', async () => {
             const user = userEvent.setup()
             pickRange = { checkInDate: '2026-07-10', checkOutDate: '2026-07-12' }
             updateReservation.mockRejectedValueOnce(NEEDS_MANAGER).mockResolvedValue({ data: {} })
-            shortenStay.mockResolvedValue({ data: {} })
             render(<EditReservationModal reservation={{ ...BOOKED, guestCount: 2 }} onSaved={vi.fn()} onClose={vi.fn()} />)
 
             await user.click(await screen.findByRole('button', { name: 'Pick dates' }))
@@ -155,7 +152,9 @@ describe('EditReservationModal', () => {
             await approveAs(user, 'manager1', '1234')
 
             await waitFor(() => expect(updateReservation).toHaveBeenCalledTimes(2))
-            expect(updateReservation.mock.calls[1][1]).toMatchObject({ guestCount: 1, approverUsername: 'manager1', approverPin: '1234' })
+            expect(updateReservation.mock.calls[1][1]).toMatchObject({
+                guestCount: 1, checkOutDate: '2026-07-12', approverUsername: 'manager1', approverPin: '1234'
+            })
         })
 
         it('re-sends a price-lowering edit with the approval', async () => {
@@ -171,14 +170,14 @@ describe('EditReservationModal', () => {
 
             await waitFor(() => expect(updateReservation).toHaveBeenCalledTimes(2))
             expect(updateReservation.mock.calls[1][1]).toMatchObject({ guestCount: 1, approverUsername: 'manager1', approverPin: '1234' })
-            expect(shortenStay).not.toHaveBeenCalled()
         })
 
         it('keeps the prompt open when the approval is refused', async () => {
             const user = userEvent.setup()
             pickRange = { checkInDate: '2026-07-10', checkOutDate: '2026-07-12' }
-            updateReservation.mockRejectedValueOnce(NEEDS_MANAGER)
-            shortenStay.mockRejectedValue({ response: { status: 403, data: 'Manager approval denied.' } })
+            updateReservation
+                .mockRejectedValueOnce(NEEDS_MANAGER)
+                .mockRejectedValue({ response: { status: 403, data: 'Manager approval denied.' } })
             const onSaved = vi.fn()
             render(<EditReservationModal reservation={BOOKED} onSaved={onSaved} onClose={vi.fn()} />)
 
@@ -188,6 +187,24 @@ describe('EditReservationModal', () => {
 
             expect(await screen.findByText('Manager approval denied. Check the username and PIN.')).toBeInTheDocument()
             expect(screen.getByLabelText('PIN')).toHaveValue('')
+            expect(onSaved).not.toHaveBeenCalled()
+        })
+
+        it('says nothing was changed when the approved save fails, and stays open to try again', async () => {
+            const user = userEvent.setup()
+            pickRange = { checkInDate: '2026-07-10', checkOutDate: '2026-07-12' }
+            updateReservation
+                .mockRejectedValueOnce(NEEDS_MANAGER)
+                .mockRejectedValue({ response: { status: 500, data: { error: 'Internal Server Error' } } })
+            const onSaved = vi.fn()
+            render(<EditReservationModal reservation={BOOKED} onSaved={onSaved} onClose={vi.fn()} />)
+
+            await user.click(await screen.findByRole('button', { name: 'Pick dates' }))
+            await user.click(screen.getByRole('button', { name: 'Save' }))
+            await approveAs(user, 'manager1', '1234')
+
+            expect(await screen.findByText('Something went wrong, so nothing was changed. Try again.')).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
             expect(onSaved).not.toHaveBeenCalled()
         })
     })

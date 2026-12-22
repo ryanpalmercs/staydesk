@@ -351,24 +351,23 @@ public class ReservationLifecycle {
         ManagerApprovalService.ManagerApproval approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
 
         Reservation shortened = withCheckOutDate(reservation, newCheckOutDate);
-        long removedNights = ChronoUnit.DAYS.between(newCheckOutDate, reservation.checkOutDate());
-        BigDecimal difference = quote(reservation).total().subtract(quote(shortened).total())
-                                                  .add(stayCharges.perNightExtrasPerNight(reservation).multiply(BigDecimal.valueOf(removedNights)));
+        BigDecimal refund = paymentService.isRoomPaymentSettled(reservation.folioId())
+                ? StayCharges.refundDue(quote(reservation), quote(shortened), stayCharges.perNightExtrasPerNight(reservation))
+                : BigDecimal.ZERO;
 
         Folio folio = stayCharges.reprice(shortened);
         Reservation saved = reservationRepository.save(shortened);
 
-        BigDecimal refunded = BigDecimal.ZERO;
-
-        if (difference.signum() > 0 && paymentService.isRoomPaymentSettled(folio.id())) {
-            paymentService.refundReservationShare(folio, difference, BigDecimal.ZERO);
-            refunded = difference;
-        }
-
-        managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refunded,
+        managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refund,
                 "Checkout " + reservation.checkOutDate() + " -> " + newCheckOutDate);
 
-        return new ShortenStayResult(saved, refunded);
+        // Last, because money sent back to the card can't be undone: if anything above had
+        // failed, the whole change rolls back and no refund is sent.
+        if (refund.signum() > 0) {
+            paymentService.refundReservationShare(folio, refund, BigDecimal.ZERO);
+        }
+
+        return new ShortenStayResult(saved, refund);
     }
 
     private Reservation saveExtendedReservation(ExtendStayContext ctx) {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { shortenStay, updateReservation } from "../../api/reservationApi"
+import { updateReservation } from "../../api/reservationApi"
 import { getRoom } from "../../api/roomApi"
 import { addFolioItem, getFolioByReservationId } from "../../api/folioApi"
 import { formatGuestName } from "../../utils/guestName"
@@ -11,10 +11,6 @@ import ManagerApprovalPrompt from "./ManagerApprovalPrompt"
 import ExtrasPicker from "./ExtrasPicker"
 import StayDetailsFields, { roomTypeLabel } from "./StayDetailsFields"
 import { serverMessage, useReservationData, useStayEstimate } from "./useReservationData"
-
-function nights(checkInDate, checkOutDate) {
-    return Math.round((new Date(`${checkOutDate}T00:00:00`) - new Date(`${checkInDate}T00:00:00`)) / 86400000)
-}
 
 function initialForm(reservation) {
     return {
@@ -119,22 +115,10 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
         }
     }
 
-    // A shorter stay (same check-in) goes through Shorten, which refunds the removed nights; any
-    // other changes are then saved under the same approval. Anything else is re-sent with it.
+    // The whole edit is re-sent with the manager's approval and saved in one go on the server
+    // (shortening, refund and any other changes together), so it either all happens or none of it does.
     async function handleApprove(approverUsername, approverPin) {
-        const shortening = form.checkInDate === initial.checkInDate
-            && nights(form.checkInDate, form.checkOutDate) < nights(initial.checkInDate, initial.checkOutDate)
-
-        if (shortening) {
-            await shortenStay(reservation.id, form.checkOutDate, approverUsername, approverPin)
-            const otherChanges = form.guestId !== initial.guestId || form.adults !== initial.adults || form.children !== initial.children
-            if (otherChanges) {
-                await updateReservation(reservation.id, stayFacts({ approverUsername, approverPin }))
-            }
-        } else {
-            await updateReservation(reservation.id, stayFacts({ approverUsername, approverPin }))
-        }
-
+        await updateReservation(reservation.id, stayFacts({ approverUsername, approverPin }))
         onSaved()
     }
 

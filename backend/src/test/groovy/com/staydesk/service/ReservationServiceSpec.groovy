@@ -96,7 +96,7 @@ class ReservationServiceSpec extends Specification {
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
-            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, piiCipher, managerApprovalService)
+            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, piiCipher, managerApprovalService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -1188,6 +1188,7 @@ class ReservationServiceSpec extends Specification {
     def "updateReservation asks for a manager before shortening a checked-in stay"() {
         given:
         reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN))
+        clock.today = LocalDate.of(2026, 7, 11)
         def incoming = stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CHECKED_IN)
 
         when:
@@ -1288,7 +1289,8 @@ class ReservationServiceSpec extends Specification {
         e.message.contains("lowers what the guest paid")
         0 * managerApprovalService._
         0 * reservationRepository.save(_)
-        0 * stayCharges._
+        0 * stayCharges.reprice(_)
+        0 * stayCharges.repriceIfActive(_)
         0 * paymentService.refundReservationShare(*_)
     }
 
@@ -1304,7 +1306,8 @@ class ReservationServiceSpec extends Specification {
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "9999") >> { throw new ManagerApprovalDeniedException() }
         thrown(ManagerApprovalDeniedException)
         0 * reservationRepository.save(_)
-        0 * stayCharges._
+        0 * stayCharges.reprice(_)
+        0 * stayCharges.repriceIfActive(_)
         0 * paymentService.refundReservationShare(*_)
     }
 
@@ -1334,6 +1337,115 @@ class ReservationServiceSpec extends Specification {
         0 * managerApprovalService._
         0 * paymentService.refundReservationShare(*_)
         saved.guestCount() == 2
+    }
+
+    // ---------- shortening on the Edit screen, with a manager's approval ----------
+
+    private static Reservation edited(Reservation r, int guestCount, LocalDate checkOutDate) {
+        new Reservation(r.id(), r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(), checkOutDate, r.status(),
+                r.checkedInAt(), r.checkedOutAt(), r.rateType(), guestCount, r.channel(), r.legalHold(), r.createdAt(), r.updatedAt(),
+                r.confirmationCode(), r.specialRequests())
+    }
+
+    def "shortening a paid stay and changing its guest count is one approved save: approve, save, record, then refund the combined difference"() {
+        given: "a paid 7/10 - 7/13 stay for 2 (3 x 100) with a 25/night pet fee, edited to 1 guest checking out 7/12 (2 x 80)"
+        def folio = openFolio(BigDecimal.valueOf(300))
+        def existing = stubEditable(2, true, folio)
+        perNightExtras = BigDecimal.valueOf(25)
+
+        when:
+        def saved = reservationService.updateReservation(1, edited(existing, 1, LocalDate.of(2026, 7, 12)), FRONT_DESK, "manager1", "1234")
+
+        then: "the PIN is checked once, before anything is saved"
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
+
+        then: "both changes are saved together"
+        1 * reservationRepository.save({ it.guestCount() == 1 && it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> { Reservation r -> r }
+
+        then: "one approval is recorded, for the whole edit"
+        1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, { it.compareTo(BigDecimal.valueOf(165)) == 0 },
+                { it.contains("guests 2 -> 1") && it.contains("2026-07-13") })
+
+        then: "the refund goes out last: (300 - 160) plus one night's pet fee, once"
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(165)) == 0 }, BigDecimal.ZERO)
+        0 * paymentService.refundReservationShare(*_)
+        0 * managerApprovalService.approve(*_)
+
+        and:
+        saved.guestCount() == 1
+        saved.checkOutDate() == LocalDate.of(2026, 7, 12)
+    }
+
+    def "an approved shortening changes nothing when the manager's PIN is refused"() {
+        given:
+        def existing = stubEditable(2, true, openFolio(BigDecimal.valueOf(300)))
+
+        when:
+        reservationService.updateReservation(1, edited(existing, 1, LocalDate.of(2026, 7, 12)), FRONT_DESK, "frontdesk", "0000")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "frontdesk", "0000") >> { throw new ManagerApprovalDeniedException() }
+        thrown(ManagerApprovalDeniedException)
+        0 * reservationRepository.save(_)
+        0 * stayCharges.reprice(_)
+        0 * stayCharges.repriceIfActive(_)
+        0 * managerApprovalService.record(*_)
+        0 * paymentService.refundReservationShare(*_)
+    }
+
+    def "an approved shortening whose refund fails surfaces the failure instead of reporting success"() {
+        given:
+        def folio = openFolio(BigDecimal.valueOf(300))
+        def existing = stubEditable(2, true, folio)
+        managerApprovalService.approve(*_) >> APPROVAL
+        reservationRepository.save(_) >> { Reservation r -> r }
+        paymentService.refundReservationShare(*_) >> { throw new RuntimeException("Failed to refund reservation share for folio 9: declined") }
+
+        when:
+        reservationService.updateReservation(1, edited(existing, 2, LocalDate.of(2026, 7, 12)), FRONT_DESK, "manager1", "1234")
+
+        then: "the exception reaches the transaction boundary, which rolls back the save and the approval record"
+        thrown(RuntimeException)
+    }
+
+    def "shortening a checked-in stay to before today is refused before a manager is asked"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN))
+        clock.today = LocalDate.of(2026, 7, 12)
+        def incoming = stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 11), Reservation.ReservationStatus.CHECKED_IN)
+
+        when:
+        reservationService.updateReservation(1, incoming, FRONT_DESK, "manager1", "1234")
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message.contains("check them out")
+        0 * managerApprovalService._
+        0 * reservationRepository.save(_)
+    }
+
+    def "an approved shortening of an unpaid checked-in stay is recorded but refunds nothing"() {
+        given:
+        def unpaidCheckedIn = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
+                Reservation.ReservationStatus.CHECKED_IN, LocalDateTime.now(), null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null)
+        reservationRepository.findById(1) >> Optional.of(unpaidCheckedIn)
+        folioRepository.findById(9) >> Optional.of(openFolio())
+        paymentService.isRoomPaymentSettled(9) >> false
+        reservationRepository.findOverlapping(3, _, _) >> []
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        reservationRepository.save(_) >> { Reservation r -> r }
+        clock.today = LocalDate.of(2026, 7, 11)
+
+        when:
+        def saved = reservationService.updateReservation(1, edited(unpaidCheckedIn, 1, LocalDate.of(2026, 7, 12)), FRONT_DESK, "manager1", "1234")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
+        1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, BigDecimal.ZERO, _)
+        0 * paymentService.refundReservationShare(*_)
+        saved.checkOutDate() == LocalDate.of(2026, 7, 12)
     }
 
     def "an estimate lists what each night costs and why"() {

@@ -2,7 +2,8 @@ import { useState } from "react"
 
 // Asks a manager to approve something on the spot with their username and PIN. The front desk stays
 // signed in. onApprove(username, pin) does the action; a refused approval (403) keeps the prompt
-// open so another manager can try.
+// open so another manager can try. The approved actions save all-or-nothing, so any other failure
+// means nothing was changed.
 function ManagerApprovalPrompt({ reason, onApprove, onCancel }) {
     const [username, setUsername] = useState('')
     const [pin, setPin] = useState('')
@@ -20,7 +21,7 @@ function ManagerApprovalPrompt({ reason, onApprove, onCancel }) {
             setPin('')
             setError(err?.response?.status === 403
                 ? 'Manager approval denied. Check the username and PIN.'
-                : (typeof err?.response?.data === 'string' && err.response.data) || 'Something went wrong.')
+                : (typeof err?.response?.data === 'string' && err.response.data) || 'Something went wrong, so nothing was changed. Try again.')
         }
 
         setSubmitting(false)
