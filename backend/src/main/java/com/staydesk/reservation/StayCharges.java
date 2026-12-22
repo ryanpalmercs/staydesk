@@ -227,20 +227,6 @@ public class StayCharges {
     }
 
     /**
-     * What a guest is owed back when their stay changes from {@code before} to {@code after}: the
-     * difference between the two quotes, plus the per-night extras on any nights removed. Never
-     * negative. Shortening a stay and lowering a paid stay's total both use this, so they can't
-     * disagree about the amount.
-     */
-    public static BigDecimal refundDue(StayQuote before, StayQuote after, BigDecimal perNightExtrasPerNight) {
-        long removedNights = Math.max(0, before.nights().size() - after.nights().size());
-
-        return before.total().subtract(after.total())
-                     .add(perNightExtrasPerNight.multiply(BigDecimal.valueOf(removedNights)))
-                     .max(BigDecimal.ZERO);
-    }
-
-    /**
      * The folio lines that belong to this reservation. Lines from before 3.0.0 have no reservation
      * id; they're only claimed when this is the folio's only reservation. On a shared folio they're
      * left alone.

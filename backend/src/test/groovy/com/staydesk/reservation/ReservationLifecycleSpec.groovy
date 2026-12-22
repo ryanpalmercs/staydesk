@@ -111,15 +111,29 @@ class ReservationLifecycleSpec extends Specification {
     List<RateOverride> activeOverrides = []
     BigDecimal perNightExtras = BigDecimal.ZERO
 
+    // What the guest has paid toward folio 9. The balance calls are derived from it, as the real
+    // PaymentService does, so they always agree with each other (PaymentServiceSpec covers the
+    // real arithmetic).
+    BigDecimal paid = BigDecimal.ZERO
+
     def setup() {
         rateOverrideRepository.findOverlapping(*_) >> { activeOverrides }
         stayCharges.perNightExtrasPerNight(_) >> { perNightExtras }
+        paymentService.amountPaid(_) >> { paid }
+        paymentService.hasPaid(_) >> { paid.signum() > 0 }
+        paymentService.balanceDue(_) >> { Folio f -> (f.total() - paid).max(BigDecimal.ZERO) }
+        paymentService.overpayment(_) >> { Folio f -> (paid - f.total()).max(BigDecimal.ZERO) }
         // Repricing hands back the reservation's folio as the test stubbed it.
         stayCharges.reprice(_) >> { Reservation r -> onReprice(r) }
         stayCharges.repriceIfActive(_) >> { Reservation r -> Optional.ofNullable(folioOf(r)) }
     }
 
     Closure<Folio> onReprice = { Reservation r -> folioOf(r) }
+
+    /** Folio 9 as it stands after a change, totalling {@code total}. */
+    private static Folio folioTotalling(BigDecimal total) {
+        new Folio(9, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
+    }
 
     private static Reservation stay(LocalDate checkIn, LocalDate checkOut, Reservation.ReservationStatus status,
                                     Rate.RateType rateType = Rate.RateType.NIGHTLY, int guestCount = 1) {
@@ -175,7 +189,7 @@ class ReservationLifecycleSpec extends Specification {
         folioRepository.findById(9) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> paid
+        this.paid = paid ? folio.total() : BigDecimal.ZERO
         reservationRepository.existsOtherActiveByFolioId(9, 1) >> false
         reservationRepository.save(_) >> { Reservation r -> r }
         res
@@ -206,7 +220,7 @@ class ReservationLifecycleSpec extends Specification {
         folioRepository.findById(9) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> paid
+        this.paid = paid ? folio.total() : BigDecimal.ZERO
         reservationRepository.save(_) >> { Reservation r -> r }
         res
     }
@@ -222,16 +236,15 @@ class ReservationLifecycleSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
         folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         folioRepository.findById(9) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = 240.00
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
         def result = reservationLifecycle.markNoShow(1)
 
-        then:
-        1 * stayCharges.forfeitFirstNight(res) >> folio
-        1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 },
-                { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 })
+        then: "the first night (80) stays on the folio and the other 160 paid is refunded"
+        1 * stayCharges.forfeitFirstNight(res) >> folioTotalling(80.00)
+        1 * paymentService.refundOverpayment({ it.total() == 80.00 })
         1 * folioRepository.closeFolio(9)
         result.status() == Reservation.ReservationStatus.NO_SHOW
         result.roomId() == res.roomId()
@@ -249,16 +262,15 @@ class ReservationLifecycleSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
         folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         folioRepository.findById(9) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = 240.00
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
         def result = reservationLifecycle.markNoShow(1)
 
-        then:
-        1 * stayCharges.forfeitFirstNight(res) >> folio
-        1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 },
-                { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(80)) == 0 })
+        then: "the first night (80) stays on the folio and the other 160 paid is refunded"
+        1 * stayCharges.forfeitFirstNight(res) >> folioTotalling(80.00)
+        1 * paymentService.refundOverpayment({ it.total() == 80.00 })
         0 * paymentService.cancelOpenHolds(_)
         1 * folioRepository.closeFolio(9)
         result.status() == Reservation.ReservationStatus.NO_SHOW
@@ -275,7 +287,6 @@ class ReservationLifecycleSpec extends Specification {
 
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.findById(9) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> false
         reservationRepository.save(_) >> { Reservation r -> r }
 
         when:
@@ -284,7 +295,8 @@ class ReservationLifecycleSpec extends Specification {
         then:
         1 * stayCharges.removeStay(res) >> folio
         0 * stayCharges.forfeitFirstNight(_)
-        0 * paymentService.refundReservationShare(_, _, _)
+        0 * paymentService.refundOverpayment(_)
+        0 * paymentService.refund(*_)
         1 * paymentService.cancelOpenHolds(folio)
         1 * folioRepository.closeFolio(9)
         result.status() == Reservation.ReservationStatus.NO_SHOW
@@ -300,7 +312,6 @@ class ReservationLifecycleSpec extends Specification {
 
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.findById(9) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> false
         reservationRepository.existsOtherActiveByFolioId(9, 1) >> true
         reservationRepository.save(_) >> { Reservation r -> r }
 
@@ -308,7 +319,8 @@ class ReservationLifecycleSpec extends Specification {
         def result = reservationLifecycle.markNoShow(1)
 
         then:
-        0 * paymentService.refundReservationShare(_, _, _)
+        1 * stayCharges.removeStay(res) >> folio
+        0 * paymentService.refundOverpayment(_)
         0 * paymentService.cancelOpenHolds(_)
         0 * folioRepository.closeFolio(_)
         result.status() == Reservation.ReservationStatus.NO_SHOW
@@ -346,40 +358,12 @@ class ReservationLifecycleSpec extends Specification {
         def result = reservationLifecycle.markNoShow(1)
 
         then:
-        0 * paymentService.refundReservationShare(_, _, _)
+        0 * paymentService.refundOverpayment(_)
         0 * folioRepository.closeFolio(_)
         result.status() == Reservation.ReservationStatus.NO_SHOW
     }
 
-    @Unroll
-    def "computes the pre-tax first-night base amount correctly for #rateType"() {
-        given:
-        def res = stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 10).plusDays(nights), Reservation.ReservationStatus.CONFIRMED, rateType)
-        def rate = new Rate(1, rateType.name(), 1, rateAmount, LocalDateTime.now(), LocalDateTime.now())
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(500), null, LocalDateTime.now(), LocalDateTime.now())
-
-        reservationRepository.findById(1) >> Optional.of(res)
-        rateRepository.findByRateTypeAndGuestCount(rateType, 1) >> Optional.of(rate)
-        folioRepository.findById(9) >> Optional.of(folio)
-        guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> true
-        reservationRepository.save(_) >> { Reservation r -> r }
-        folioService.estimateWithTax(_) >> { BigDecimal base -> base }   // identity: isolates division math from tax logic
-
-        when:
-        reservationLifecycle.markNoShow(1)
-
-        then:
-        1 * paymentService.refundReservationShare(folio, _, { BigDecimal amt -> amt.compareTo(expectedBase) == 0 })
-
-        where:
-        rateType               | nights | rateAmount              || expectedBase
-        Rate.RateType.NIGHTLY  | 3      | BigDecimal.valueOf(80)  || BigDecimal.valueOf(80)
-        Rate.RateType.WEEKLY_5 | 5      | BigDecimal.valueOf(350) || BigDecimal.valueOf(70.00)
-        Rate.RateType.WEEKLY_7 | 7      | BigDecimal.valueOf(490) || BigDecimal.valueOf(70.00)
-    }
-
-    def "cancelReservation refunds only this reservation's share and leaves the folio open when a sibling reservation on the same folio is still active"() {
+    def "cancelReservation refunds only what was paid for this reservation and leaves the folio open when a sibling reservation on the same folio is still active"() {
         given:
         def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE, Rate.RateType.NIGHTLY)
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now())
@@ -393,16 +377,15 @@ class ReservationLifecycleSpec extends Specification {
         // a sibling multi-room reservation on the same folio is still CONFIRMED
         reservationRepository.existsOtherActiveByFolioId(9, 1) >> true
         guestRepository.findById(_) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> true
         clock.today = LocalDate.of(2026, 7, 1)   // well ahead of the 7/10 check-in
+        paid = 400.00   // both rooms paid together: this one (240) and the sibling (160)
 
         when:
         def result = reservationLifecycle.cancelReservation(1)
 
-        then:
-        1 * stayCharges.removeStay(res) >> folio
-        // 3 nights at 80/night, this reservation's own share only
-        1 * paymentService.refundReservationShare(folio, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(240)) == 0 }, BigDecimal.ZERO)
+        then: "this room's nights come off, leaving the sibling's 160; the 240 paid beyond that is refunded"
+        1 * stayCharges.removeStay(res) >> folioTotalling(160.00)
+        1 * paymentService.refundOverpayment({ it.total() == 160.00 })
         0 * paymentService.cancelOpenHolds(_)
         0 * folioRepository.closeFolio(_)
         result.status() == Reservation.ReservationStatus.CANCELLED
@@ -961,7 +944,6 @@ class ReservationLifecycleSpec extends Specification {
         folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(315), null, LocalDateTime.now(), LocalDateTime.now()))
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
@@ -985,7 +967,7 @@ class ReservationLifecycleSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
@@ -1012,7 +994,6 @@ class ReservationLifecycleSpec extends Specification {
         folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(315), null, LocalDateTime.now(), LocalDateTime.now()))
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
@@ -1038,7 +1019,7 @@ class ReservationLifecycleSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
@@ -1063,7 +1044,6 @@ class ReservationLifecycleSpec extends Specification {
         folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(160), null, LocalDateTime.now(), LocalDateTime.now()))
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Card("cred-1"), new PaymentSource.Card("token-1"))
@@ -1089,7 +1069,7 @@ class ReservationLifecycleSpec extends Specification {
         guestRepository.findById(7) >> Optional.empty()
         lockPasscodeService.issuePasscode(_, room) >> new LockPasscodeService.PasscodeResult(LockPasscodeService.PasscodeResult.Outcome.NO_LOCK_ASSIGNED, null)
 
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         reservationLifecycle.checkIn(1, 5, new PaymentSource.Terminal(6), new PaymentSource.Terminal(6))
@@ -1109,10 +1089,10 @@ class ReservationLifecycleSpec extends Specification {
         def result = reservationLifecycle.cancelReservation(1)
 
         then:
-        1 * stayCharges.removeStay(res) >> folio
+        1 * stayCharges.removeStay(res) >> folioTotalling(0)
         0 * stayCharges.forfeitFirstNight(_)
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(240)) == 0 }, BigDecimal.ZERO)
-        1 * paymentService.releaseHolds(folio)
+        1 * paymentService.refundOverpayment({ it.total() == 0 })   // all 240 paid comes back
+        1 * paymentService.releaseHolds({ it.id() == 9 })
         0 * paymentService.cancelOpenHolds(_)
         1 * folioRepository.closeFolio(9)
         result.status() == Reservation.ReservationStatus.CANCELLED
@@ -1128,10 +1108,10 @@ class ReservationLifecycleSpec extends Specification {
         reservationLifecycle.cancelReservation(1)
 
         then:
-        1 * stayCharges.forfeitFirstNight(res) >> folio
+        1 * stayCharges.forfeitFirstNight(res) >> folioTotalling(80.00)
         0 * stayCharges.removeStay(_)
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(240)) == 0 }, { it.compareTo(BigDecimal.valueOf(80)) == 0 })
-        1 * paymentService.releaseHolds(folio)
+        1 * paymentService.refundOverpayment({ it.total() == 80.00 })   // 240 paid, 80 kept: 160 back
+        1 * paymentService.releaseHolds({ it.id() == 9 })
         0 * paymentService.cancelOpenHolds(_)
         1 * folioRepository.closeFolio(9)
     }
@@ -1164,7 +1144,7 @@ class ReservationLifecycleSpec extends Specification {
         then:
         1 * stayCharges.removeStay(res) >> folio
         0 * stayCharges.forfeitFirstNight(_)
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refundOverpayment(_)
         1 * paymentService.cancelOpenHolds(folio)
         1 * folioRepository.closeFolio(9)
 
@@ -1233,21 +1213,20 @@ class ReservationLifecycleSpec extends Specification {
 
     def "shortenStay with a manager's approval reprices to the new dates, refunds the removed nights and extras, and records who asked and who approved"() {
         given: "a paid 7/10 - 7/13 booking (3 x 80) with a 25/night pet fee, shortened to 7/12"
-        def folio = openFolio()
+        def folio = openFolio(315.00)
         stubShortenable(Reservation.ReservationStatus.CONFIRMED, true, folio)
-        perNightExtras = BigDecimal.valueOf(25)
         clock.today = LocalDate.of(2026, 7, 1)
 
         when:
         def result = reservationLifecycle.shortenStay(1, LocalDate.of(2026, 7, 12), FRONT_DESK, "manager1", "1234")
 
-        then:
+        then: "315 paid; the two remaining nights and pet fees total 210"
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
-        1 * stayCharges.reprice({ it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> folio
+        1 * stayCharges.reprice({ it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> folioTotalling(210.00)
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, _)
 
-        then: "the refund goes out last, after everything else is saved"
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, BigDecimal.ZERO)
+        then: "the 105 paid beyond the shorter stay goes back last, after everything else is saved"
+        1 * paymentService.refund({ it.total() == 210.00 }, { it.compareTo(BigDecimal.valueOf(105)) == 0 })
 
         and:
         result.reservation().checkOutDate() == LocalDate.of(2026, 7, 12)
@@ -1265,7 +1244,7 @@ class ReservationLifecycleSpec extends Specification {
 
         then:
         1 * managerApprovalService.approve(FRONT_DESK, _, _) >> APPROVAL
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, BigDecimal.ZERO, _)
         result.amountRefunded() == BigDecimal.ZERO
     }
@@ -1283,7 +1262,7 @@ class ReservationLifecycleSpec extends Specification {
         thrown(ManagerApprovalDeniedException)
         0 * stayCharges._
         0 * reservationRepository.save(_)
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
         0 * managerApprovalService.record(*_)
     }
 
@@ -1320,7 +1299,7 @@ class ReservationLifecycleSpec extends Specification {
     def "checkIn without a room payment is refused up front when the room isn't paid yet"() {
         given:
         reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.ONLINE))
-        paymentService.isRoomPaymentSettled(9) >> false
+        folioRepository.findById(9) >> Optional.of(openFolio())
 
         when:
         reservationLifecycle.checkIn(1, 3, new PaymentSource.Card("incidentals-tok"), null)

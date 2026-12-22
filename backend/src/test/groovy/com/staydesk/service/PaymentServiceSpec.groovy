@@ -1,5 +1,7 @@
 package com.staydesk.service
 
+import com.staydesk.repository.IncidentChargeRequestRepository
+import com.staydesk.model.IncidentChargeRequest
 import com.staydesk.exception.FolioPaymentNotFoundException
 import com.staydesk.model.Folio
 import com.staydesk.model.FolioPayment
@@ -32,79 +34,156 @@ class PaymentServiceSpec extends Specification {
     ReusablePaymentCredentialRepository reusablePaymentCredentialRepository = Mock()
     PosDeviceRepository posDeviceRepository = Mock()
     TerminalTransactionRepository terminalTransactionRepository = Mock()
+    IncidentChargeRequestRepository incidentChargeRequestRepository = Mock()
 
     PaymentSourceResolver paymentSourceResolver = new PaymentSourceResolver(providerFactory, posDeviceRepository)
 
     PaymentService paymentService = new PaymentService(providerFactory, folioPaymentRepository, propertySettingsService,
-            paymentCredentialService, reusablePaymentCredentialRepository, paymentSourceResolver, terminalTransactionRepository)
+            paymentCredentialService, reusablePaymentCredentialRepository, paymentSourceResolver, terminalTransactionRepository,
+            incidentChargeRequestRepository)
+
+    // Spock matches setup() stubs before a test's given: stubs, so this reads a field a test can set.
+    List<IncidentChargeRequest> incidentRequests = []
+
+    def setup() {
+        incidentChargeRequestRepository.findByFolioId(_) >> { incidentRequests }
+    }
+
+    private static Folio folioWithTotal(BigDecimal total) {
+        new Folio(1, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
+    }
+
+    private static FolioPayment payment(int id, PaymentKind kind, String provider, PaymentStatus status, BigDecimal amount,
+                                        LocalDateTime createdAt = LocalDateTime.now()) {
+        new FolioPayment(id, 1, null, kind, provider, "txn-" + id, "4242", status, amount,
+                status == PaymentStatus.REQUIRES_CAPTURE ? null : amount, "", createdAt, createdAt)
+    }
 
     private static FolioPayment capturedRoomPayment(BigDecimal amount) {
         new FolioPayment(5, 1, null, PaymentKind.ROOM, "authorizenet", "txn-1", "4242",
                 PaymentStatus.CAPTURED, amount, amount, "", LocalDateTime.now(), LocalDateTime.now())
     }
 
-    def "refunds captured amount minus retained amount and marks PARTIALLY_REFUNDED"() {
+    // ---------- what's been paid, and what's owed ----------
+
+    def "amountPaid counts room payments and extension or extra charges, but not holds, failures or incident charges"() {
         given:
-        def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(300), null, LocalDateTime.now(), LocalDateTime.now())
-        def roomPayment = capturedRoomPayment(BigDecimal.valueOf(300))
-        def provider = Mock(PaymentProvider)
+        folioPaymentRepository.findByFolioId(1) >> [
+                payment(1, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED, 200.00),
+                payment(2, PaymentKind.ROOM, "authorizenet", PaymentStatus.PARTIALLY_REFUNDED, 30.00),
+                payment(3, PaymentKind.INCIDENT_CHARGE, "authorizenet", PaymentStatus.CAPTURED, 60.00),
+                payment(4, PaymentKind.INCIDENT_CHARGE, "authorizenet", PaymentStatus.CAPTURED, 150.00),
+                payment(5, PaymentKind.INCIDENTALS, "authorizenet", PaymentStatus.REQUIRES_CAPTURE, 100.00),
+                payment(6, PaymentKind.ROOM, "authorizenet", PaymentStatus.FAILED, 500.00)
+        ]
+        incidentRequests = [new IncidentChargeRequest(9, 1, 1, 150.00, "Smoking in room", IncidentChargeRequest.IncidentChargeStatus.APPROVED,
+                UUID.randomUUID(), LocalDateTime.now(), null, null, null, 4, null, LocalDateTime.now(), LocalDateTime.now())]
 
-        folioPaymentRepository.findByFolioId(1) >> [roomPayment]
-        providerFactory.getProvider("authorizenet") >> provider
-
-        when:
-        paymentService.refundReservationShare(folio, BigDecimal.valueOf(300), BigDecimal.valueOf(100))
-
-        then:
-        1 * provider.refund("txn-1", { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(200)) == 0 }, "4242", 5) >>
-                new RefundResult(true, "txn-1", "ok")
-        1 * folioPaymentRepository.save({ FolioPayment saved ->
-            saved.status() == PaymentStatus.PARTIALLY_REFUNDED && saved.capturedAmount().compareTo(BigDecimal.valueOf(100)) == 0
-        })
+        expect: "the 200 + 30 room payments and the 60 extension charge; payment 4 paid for an incident"
+        paymentService.amountPaid(1) == 290.00
     }
 
-    def "does not call refund when retained amount consumes the full captured amount"() {
+    def "the balance due is what the folio charges less what's been paid, and the overpayment the other way"() {
         given:
-        def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(80), null, LocalDateTime.now(), LocalDateTime.now())
-        folioPaymentRepository.findByFolioId(1) >> [capturedRoomPayment(BigDecimal.valueOf(80))]
+        folioPaymentRepository.findByFolioId(1) >> [payment(1, PaymentKind.ROOM, "paid_outside_system", PaymentStatus.CAPTURED, 100.00)]
 
-        when:
-        paymentService.refundReservationShare(folio, BigDecimal.valueOf(80), BigDecimal.valueOf(100))
-
-        then:
-        0 * providerFactory.getProvider(_)
-        0 * folioPaymentRepository.save(_)
+        expect:
+        paymentService.balanceDue(folioWithTotal(240.00)) == 140.00
+        paymentService.overpayment(folioWithTotal(240.00)) == 0
+        paymentService.balanceDue(folioWithTotal(60.00)) == 0
+        paymentService.overpayment(folioWithTotal(60.00)) == 40.00
+        paymentService.hasPaid(1)
     }
 
-    def "throws when the provider declines the refund"() {
+    def "nothing paid means nothing to refund"() {
         given:
-        def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(300), null, LocalDateTime.now(), LocalDateTime.now())
-        def provider = Mock(PaymentProvider)
+        folioPaymentRepository.findByFolioId(1) >> []
 
-        folioPaymentRepository.findByFolioId(1) >> [capturedRoomPayment(BigDecimal.valueOf(300))]
-        providerFactory.getProvider("authorizenet") >> provider
-        provider.refund(*_) >> new RefundResult(false, null, "declined")
+        expect:
+        !paymentService.hasPaid(1)
+        paymentService.refundOverpayment(folioWithTotal(0)) == 0
+    }
+
+    // ---------- refunds ----------
+
+    def "a refund comes off the newest payment first and spreads to older ones, never more than was paid"() {
+        given: "300 paid outside the system on day one, then 100 on the card at check-in"
+        def older = payment(1, PaymentKind.ROOM, "paid_outside_system", PaymentStatus.CAPTURED, 300.00, LocalDateTime.now().minusDays(2))
+        def newer = payment(2, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED, 100.00, LocalDateTime.now())
+        folioPaymentRepository.findByFolioId(1) >> [older, newer]
+        def card = Mock(PaymentProvider)
+        def outside = Mock(PaymentProvider)
+        providerFactory.getProvider("authorizenet") >> card
+        providerFactory.getProvider("paid_outside_system") >> outside
 
         when:
-        paymentService.refundReservationShare(folio, BigDecimal.valueOf(300), BigDecimal.valueOf(100))
+        def refunded = paymentService.refund(folioWithTotal(250.00), 150.00)
+
+        then: "100 back to the card, then 50 recorded against the outside payment"
+        1 * card.refund("txn-2", 100.00, "4242", 2) >> new RefundResult(true, "txn-2", null)
+        1 * folioPaymentRepository.save({ it.id() == 2 && it.status() == PaymentStatus.PARTIALLY_REFUNDED && it.capturedAmount() == 0 })
+
+        then:
+        1 * outside.refund("txn-1", 50.00, "4242", 1) >> new RefundResult(true, "txn-1", null)
+        1 * folioPaymentRepository.save({ it.id() == 1 && it.capturedAmount() == 250.00 })
+
+        and:
+        refunded == 150.00
+    }
+
+    def "a refund larger than what was paid stops at what was paid"() {
+        given:
+        folioPaymentRepository.findByFolioId(1) >> [payment(1, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED, 80.00)]
+        def card = Mock(PaymentProvider)
+        providerFactory.getProvider("authorizenet") >> card
+
+        when:
+        def refunded = paymentService.refund(folioWithTotal(0), 200.00)
+
+        then:
+        1 * card.refund("txn-1", 80.00, "4242", 1) >> new RefundResult(true, "txn-1", null)
+        refunded == 80.00
+    }
+
+    def "a declined refund throws and records nothing"() {
+        given:
+        folioPaymentRepository.findByFolioId(1) >> [payment(1, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED, 300.00)]
+        def card = Mock(PaymentProvider)
+        providerFactory.getProvider("authorizenet") >> card
+        card.refund(*_) >> new RefundResult(false, null, "declined")
+
+        when:
+        paymentService.refund(folioWithTotal(100.00), 200.00)
 
         then:
         thrown(RuntimeException)
         0 * folioPaymentRepository.save(_)
     }
 
-    def "does nothing when there's no captured ROOM payment yet"() {
+    def "refundOverpayment gives back only what was paid beyond the folio's total"() {
         given:
-        def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(300), null, LocalDateTime.now(), LocalDateTime.now())
-        folioPaymentRepository.findByFolioId(1) >> []
+        folioPaymentRepository.findByFolioId(1) >> [payment(1, PaymentKind.ROOM, "authorizenet", PaymentStatus.CAPTURED, 300.00)]
+        def card = Mock(PaymentProvider)
+        providerFactory.getProvider("authorizenet") >> card
 
         when:
-        paymentService.refundReservationShare(folio, BigDecimal.valueOf(300), BigDecimal.valueOf(100))
+        def refunded = paymentService.refundOverpayment(folioWithTotal(100.00))
 
         then:
-        noExceptionThrown()
-        0 * providerFactory.getProvider(_)
-        0 * folioPaymentRepository.save(_)
+        1 * card.refund("txn-1", 200.00, "4242", 1) >> new RefundResult(true, "txn-1", null)
+        refunded == 200.00
+    }
+
+    def "recordPaymentOutsideSystem records a captured room payment without charging anything"() {
+        when:
+        paymentService.recordPaymentOutsideSystem(folioWithTotal(300.00), 7, 120.00)
+
+        then:
+        0 * providerFactory._
+        1 * folioPaymentRepository.save({ FolioPayment p ->
+            p.kind() == PaymentKind.ROOM && p.provider() == "paid_outside_system" && p.status() == PaymentStatus.CAPTURED &&
+                    p.capturedAmount() == 120.00 && p.reservationId() == 7
+        })
     }
 
     def "chargeStoredCredential saves an INCIDENT_CHARGE FolioPayment on success"() {
@@ -189,36 +268,64 @@ class PaymentServiceSpec extends Specification {
         result.outstandingBalance().compareTo(BigDecimal.ZERO) == 0
     }
 
-    def "capture throws when the room payment is real but no incidentals hold exists at all"() {
+    def "capture with nothing to take the balance from reports what's still owed instead of failing"() {
         given:
         def folio = new Folio(1, Folio.FolioStatus.CLOSED, BigDecimal.valueOf(325), null, LocalDateTime.now(), LocalDateTime.now())
         folioPaymentRepository.findByFolioId(1) >> [capturedRoomPayment(BigDecimal.valueOf(300))]
 
         when:
-        paymentService.capture(folio)
+        def result = paymentService.capture(folio)
 
         then:
-        thrown(FolioPaymentNotFoundException)
+        0 * providerFactory._
+        result.outstandingBalance() == 25.00
     }
 
-    def "isRoomPaymentSettled is true only when a CAPTURED ROOM payment exists on the folio"() {
+    def "capture doesn't collect a stay extension again when it was already charged to the card"() {
+        given: "300 paid for the room, then a 60 extension charged to the card on file; the folio now totals 360"
+        def folio = new Folio(1, Folio.FolioStatus.CLOSED, 360.00, null, LocalDateTime.now(), LocalDateTime.now())
+        def extension = new FolioPayment(7, 1, null, PaymentKind.INCIDENT_CHARGE, "authorizenet", "txn-ext", "4242",
+                PaymentStatus.CAPTURED, 60.00, 60.00, "", LocalDateTime.now(), LocalDateTime.now())
+        def provider = Mock(PaymentProvider)
+        folioPaymentRepository.findByFolioId(1) >> [capturedRoomPayment(300.00), extension, incidentalsHold("authorizenet")]
+        providerFactory.getProvider("authorizenet") >> provider
+        folioPaymentRepository.save(_) >> { FolioPayment fp -> fp }
+
+        when:
+        def result = paymentService.capture(folio)
+
+        then: "nothing is owed, so the incidentals hold is released rather than captured"
+        0 * provider.capture(*_)
+        1 * provider.void_("hold-1", 6) >> new VoidResult(true, "hold-1", null)
+        result.outstandingBalance() == 0
+    }
+
+    def "a room hold is captured for what's owed before the incidentals hold is touched"() {
         given:
-        def capturedRoom = new FolioPayment(1, 5, null, PaymentKind.ROOM, "authorizenet", "txn-1", "4242",
-                PaymentStatus.CAPTURED, BigDecimal.valueOf(200), BigDecimal.valueOf(200), "", LocalDateTime.now(), LocalDateTime.now())
+        def folio = new Folio(1, Folio.FolioStatus.CLOSED, 250.00, null, LocalDateTime.now(), LocalDateTime.now())
+        def roomHold = payment(8, PaymentKind.ROOM, "authorizenet", PaymentStatus.REQUIRES_CAPTURE, 300.00)
+        def provider = Mock(PaymentProvider)
+        folioPaymentRepository.findByFolioId(1) >> [roomHold, incidentalsHold("authorizenet")]
+        providerFactory.getProvider("authorizenet") >> provider
+        folioPaymentRepository.save(_) >> { FolioPayment fp -> fp }
 
         when:
-        def settled = paymentService.isRoomPaymentSettled(5)
+        def result = paymentService.capture(folio)
 
         then:
-        1 * folioPaymentRepository.findByFolioId(5) >> [capturedRoom]
-        settled
+        1 * provider.capture("txn-8", 250.00, 8) >> new CaptureResult(true, "txn-8", null)
+        1 * provider.void_("hold-1", 6) >> new VoidResult(true, "hold-1", null)
+        result.outstandingBalance() == 0
+    }
 
-        when:
-        def notSettled = paymentService.isRoomPaymentSettled(6)
+    def "a folio paid entirely outside the system is left alone at checkout"() {
+        given:
+        def folio = new Folio(1, Folio.FolioStatus.CLOSED, 300.00, null, LocalDateTime.now(), LocalDateTime.now())
+        folioPaymentRepository.findByFolioId(1) >> [payment(1, PaymentKind.ROOM, "paid_outside_system", PaymentStatus.CAPTURED, 200.00)]
 
-        then:
-        1 * folioPaymentRepository.findByFolioId(6) >> []
-        !notSettled
+        expect:
+        paymentService.capture(folio).outstandingBalance() == 0
+        !paymentService.requiresManualCapture(folio)
     }
 
     private static FolioPayment incidentalsHold(String provider = "authorizenet") {
@@ -266,7 +373,7 @@ class PaymentServiceSpec extends Specification {
         preview.amount().compareTo(BigDecimal.ZERO) == 0
     }
 
-    def "previewCapture falls back to the full folio total when the room payment is real but the incidentals hold is the record-only stand-in"() {
+    def "previewCapture shows the balance still owed when the room payment is real but the incidentals hold is the record-only stand-in"() {
         given:
         def folio = new Folio(1, Folio.FolioStatus.CLOSED, BigDecimal.valueOf(325), null, LocalDateTime.now(), LocalDateTime.now())
         folioPaymentRepository.findByFolioId(1) >> [capturedRoomPayment(BigDecimal.valueOf(300)), incidentalsHold("elavon_cpi_manual")]
@@ -274,8 +381,8 @@ class PaymentServiceSpec extends Specification {
         when:
         def preview = paymentService.previewCapture(folio)
 
-        then:
-        preview.amount().compareTo(BigDecimal.valueOf(325)) == 0
+        then: "the 25 left after the 300 already paid (it used to report the whole 325)"
+        preview.amount().compareTo(BigDecimal.valueOf(25)) == 0
     }
 
     def "requiresManualCapture is true when a real provider would capture a non-zero amount"() {

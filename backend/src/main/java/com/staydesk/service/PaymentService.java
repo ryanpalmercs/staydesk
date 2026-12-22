@@ -1,6 +1,5 @@
 package com.staydesk.service;
 
-import com.staydesk.exception.FolioPaymentNotFoundException;
 import com.staydesk.exception.NoReusableCredentialException;
 import com.staydesk.exception.PaymentDeclinedException;
 import com.staydesk.model.Folio;
@@ -17,7 +16,9 @@ import com.staydesk.payment.VoidResult;
 import com.staydesk.payment.PaymentSource;
 import com.staydesk.payment.PaymentSourceResolver;
 import com.staydesk.provider.ProviderFactory;
+import com.staydesk.model.IncidentChargeRequest;
 import com.staydesk.repository.FolioPaymentRepository;
+import com.staydesk.repository.IncidentChargeRequestRepository;
 import com.staydesk.repository.ReusablePaymentCredentialRepository;
 import com.staydesk.repository.TerminalTransactionRepository;
 import org.slf4j.Logger;
@@ -27,7 +28,11 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 public class PaymentService {
@@ -41,6 +46,7 @@ public class PaymentService {
     private final ReusablePaymentCredentialRepository reusablePaymentCredentialRepository;
     private final PaymentSourceResolver paymentSourceResolver;
     private final TerminalTransactionRepository terminalTransactionRepository;
+    private final IncidentChargeRequestRepository incidentChargeRequestRepository;
 
     public PaymentService(ProviderFactory providerFactory,
                           FolioPaymentRepository folioPaymentRepository,
@@ -48,7 +54,8 @@ public class PaymentService {
                           PaymentCredentialService paymentCredentialService,
                           ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
                           PaymentSourceResolver paymentSourceResolver,
-                          TerminalTransactionRepository terminalTransactionRepository) {
+                          TerminalTransactionRepository terminalTransactionRepository,
+                          IncidentChargeRequestRepository incidentChargeRequestRepository) {
         this.providerFactory = providerFactory;
         this.folioPaymentRepository = folioPaymentRepository;
         this.propertySettingsService = propertySettingsService;
@@ -56,6 +63,7 @@ public class PaymentService {
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
         this.paymentSourceResolver = paymentSourceResolver;
         this.terminalTransactionRepository = terminalTransactionRepository;
+        this.incidentChargeRequestRepository = incidentChargeRequestRepository;
     }
 
     /**
@@ -194,118 +202,103 @@ public class PaymentService {
         }
     }
 
+    /**
+     * Settles a folio at checkout. What the guest still owes ({@link #balanceDue}) is taken from
+     * uncaptured holds made through a real provider: room holds first, then incidentals. Holds
+     * not needed are released. Money already paid counts first, so a stay extension or extra
+     * charged after check-in isn't collected a second time.
+     */
     public PaymentCaptureResult capture(Folio folio) {
         List<FolioPayment> payments = folioPaymentRepository.findByFolioId(folio.id());
 
-        List<FolioPayment> realRoomPayments = payments.stream()
-                                                       .filter(p -> p.kind() == PaymentKind.ROOM)
-                                                       .filter(PaymentService::isReal)
-                                                       .toList();
-
-        List<FolioPayment> incidentalsHolds = payments.stream()
-                                                      .filter(p -> p.kind() == PaymentKind.INCIDENTALS)
-                                                      .filter(PaymentService::isReal)
-                                                      .toList();
-
-        if (realRoomPayments.isEmpty() && incidentalsHolds.isEmpty()) {
-            // Nothing real on this folio to capture - either nothing was ever charged through the
-            // app (backlogCheckIn) or every charge on it was recorded under the record-only
-            // card-present stand-in, which means it's being collected out-of-band (cash, a
-            // standalone terminal) rather than through the app, same as a backlog entry. Nothing
-            // for checkout to settle here.
+        if (collectedOutsideTheApp(payments)) {
             return new PaymentCaptureResult(null, List.of(), BigDecimal.ZERO);
         }
 
-        FolioPayment roomPayment = realRoomPayments.stream().findFirst().orElseThrow(FolioPaymentNotFoundException::new);
+        BigDecimal remaining = balanceDue(folio);
 
-        if (incidentalsHolds.isEmpty()) {
-            throw new FolioPaymentNotFoundException();
-        }
+        FolioPayment room = null;
 
-        BigDecimal owed = folio.total();
-
-        BigDecimal roomAmountCollected;
-        FolioPayment capturedRoom;
-
-        if (roomPayment.status() == PaymentStatus.CAPTURED || roomPayment.status() == PaymentStatus.PARTIALLY_REFUNDED) {
-            capturedRoom = roomPayment;
-            roomAmountCollected = roomPayment.capturedAmount();
-        } else {
-            BigDecimal roomCapture = owed.min(roomPayment.authorizedAmount());
-            capturedRoom = captureHold(roomPayment, roomCapture);
-            roomAmountCollected = roomCapture;
-        }
-
-        BigDecimal remaining = owed.subtract(roomAmountCollected);
-        List<FolioPayment> settledIncidentals = new ArrayList<>();
-
-        for (FolioPayment incidentalsHold : incidentalsHolds) {
-            if (remaining.compareTo(BigDecimal.ZERO) > 0) {
-                BigDecimal incidentalsCapture = remaining.min(incidentalsHold.authorizedAmount());
-                settledIncidentals.add(captureHold(incidentalsHold, incidentalsCapture));
-                remaining = remaining.subtract(incidentalsCapture);
+        for (FolioPayment hold : realHolds(payments, PaymentKind.ROOM)) {
+            if (remaining.signum() > 0) {
+                BigDecimal amount = remaining.min(hold.authorizedAmount());
+                room = captureHold(hold, amount);
+                remaining = remaining.subtract(amount);
             } else {
-                settledIncidentals.add(cancelHold(incidentalsHold));
+                room = cancelHold(hold);
             }
         }
 
-        return new PaymentCaptureResult(capturedRoom, settledIncidentals, remaining);
+        if (room == null) {
+            room = stayPayments(folio.id()).stream()
+                                           .filter(p -> p.kind() == PaymentKind.ROOM)
+                                           .findFirst()
+                                           .orElse(null);
+        }
+
+        List<FolioPayment> settledIncidentals = new ArrayList<>();
+
+        for (FolioPayment hold : realHolds(payments, PaymentKind.INCIDENTALS)) {
+            if (remaining.signum() > 0) {
+                BigDecimal amount = remaining.min(hold.authorizedAmount());
+                settledIncidentals.add(captureHold(hold, amount));
+                remaining = remaining.subtract(amount);
+            } else {
+                settledIncidentals.add(cancelHold(hold));
+            }
+        }
+
+        return new PaymentCaptureResult(room, settledIncidentals, remaining);
     }
 
     public record CapturePreview(BigDecimal amount) {
     }
 
     /**
-     * What checkout would actually settle beyond the room charge. {@code amount} is zero both
-     * when the room charge already covers the folio total (nothing left to collect) and when
-     * every charge on this folio was recorded under the record-only card-present stand-in
-     * ({@link ProviderFactory#CARD_PRESENT_RECORD_ONLY_PROVIDER}) rather than a real provider -
-     * that money is being collected out-of-band (cash, a standalone terminal), the same as a
-     * backlogCheckIn entry, so there's nothing for the app to capture.
+     * What checkout would take from the incidentals hold: the balance still owed after any room
+     * hold. Zero when nothing more is owed, and also when nothing on the folio went through a real
+     * provider (everything was recorded under the record-only stand-in or paid outside the
+     * system), since that money is collected out-of-band and there's nothing for the app to do.
      */
     public CapturePreview previewCapture(Folio folio) {
         List<FolioPayment> payments = folioPaymentRepository.findByFolioId(folio.id());
 
-        FolioPayment roomPayment = findReal(payments, PaymentKind.ROOM);
-        FolioPayment incidentalsHold = findReal(payments, PaymentKind.INCIDENTALS);
-
-        if (roomPayment == null && incidentalsHold == null) {
+        if (collectedOutsideTheApp(payments)) {
             return new CapturePreview(BigDecimal.ZERO);
         }
 
-        if (roomPayment == null || incidentalsHold == null) {
-            return new CapturePreview(folio.total());
-        }
+        List<FolioPayment> roomHolds = realHolds(payments, PaymentKind.ROOM);
 
-        BigDecimal roomAmountCollected = roomPayment.status() == PaymentStatus.CAPTURED
-                ? roomPayment.capturedAmount()
-                : folio.total().min(roomPayment.authorizedAmount());
+        BigDecimal coveredByRoomHolds = roomHolds.stream().map(FolioPayment::authorizedAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        BigDecimal remaining = folio.total().subtract(roomAmountCollected).max(BigDecimal.ZERO);
-
-        return new CapturePreview(remaining);
+        return new CapturePreview(balanceDue(folio).subtract(coveredByRoomHolds).max(BigDecimal.ZERO));
     }
 
     /**
-     * Whether checkout should prompt staff for any action before the folio is considered paid.
-     * False when nothing is actually owed beyond the room charge, and also when every charge on
-     * the folio was recorded under the record-only stand-in - that's settled out-of-band, not
-     * through the app, so there's nothing to prompt staff for.
+     * Whether checkout should prompt staff for any action before the folio is considered paid:
+     * true when something beyond the room hold would come off the incidentals hold.
      */
     public boolean requiresManualCapture(Folio folio) {
         return previewCapture(folio).amount().compareTo(BigDecimal.ZERO) > 0;
     }
 
+    /** A payment made through a provider that can actually capture, void or refund money. */
     private static boolean isReal(FolioPayment payment) {
-        return !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(payment.provider());
+        return !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(payment.provider())
+               && !ProviderFactory.PAID_OUTSIDE_SYSTEM_PROVIDER.equals(payment.provider());
     }
 
-    private static FolioPayment findReal(List<FolioPayment> payments, PaymentKind kind) {
+    /** Nothing on the folio went through a real provider: it's all being settled out-of-band. */
+    private static boolean collectedOutsideTheApp(List<FolioPayment> payments) {
+        return payments.stream().noneMatch(PaymentService::isReal);
+    }
+
+    private static List<FolioPayment> realHolds(List<FolioPayment> payments, PaymentKind kind) {
         return payments.stream()
                        .filter(p -> p.kind() == kind)
+                       .filter(p -> p.status() == PaymentStatus.REQUIRES_CAPTURE)
                        .filter(PaymentService::isReal)
-                       .findFirst()
-                       .orElse(null);
+                       .toList();
     }
 
     private FolioPayment captureHold(FolioPayment hold, BigDecimal amount) {
@@ -369,43 +362,106 @@ public class PaymentService {
         linkTerminalTransaction(result.transactionId(), saved.id());
     }
 
-    public boolean isRoomPaymentSettled(int folioId) {
-        return folioPaymentRepository.findByFolioId(folioId)
-                                     .stream()
-                                     .anyMatch(p -> p.kind() == PaymentKind.ROOM && p.status() == PaymentStatus.CAPTURED);
+    /**
+     * Money taken toward what a folio's lines charge: room payments, plus extension and extra
+     * charges run after check-in (recorded as INCIDENT_CHARGE payments). Uncaptured holds and
+     * failed or cancelled payments don't count, and refunds have already come off a payment's
+     * captured amount. Payments for incident charge requests pay for damage, not folio lines, so
+     * they don't count either.
+     */
+    public BigDecimal amountPaid(int folioId) {
+        return stayPayments(folioId).stream().map(FolioPayment::capturedAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
-    public void refundReservationShare(Folio folio, BigDecimal reservationShareAmount, BigDecimal retainAmount) {
-        folioPaymentRepository.findByFolioId(folio.id()).stream()
-                              .filter(p -> p.kind() == PaymentKind.ROOM)
-                              .filter(p -> p.status() == PaymentStatus.CAPTURED || p.status() == PaymentStatus.PARTIALLY_REFUNDED)
-                              .findFirst()
-                              .ifPresent(roomPayment -> {
-                                  BigDecimal refundAmount = reservationShareAmount.subtract(retainAmount)
-                                                                                  .max(BigDecimal.ZERO)
-                                                                                  .min(roomPayment.capturedAmount());
+    /** What the guest still owes on this folio: its total less what's been paid. Never negative. */
+    public BigDecimal balanceDue(Folio folio) {
+        return folio.total().subtract(amountPaid(folio.id())).max(BigDecimal.ZERO);
+    }
 
-                                  if (refundAmount.compareTo(BigDecimal.ZERO) == 0) {
-                                      LOGGER.info("No refund due for reservation share on folio {}: share {} <= retain amount {}",
-                                              folio.id(), reservationShareAmount, retainAmount);
-                                      return;
-                                  }
+    /** What's been paid beyond the folio's total, which is owed back to the guest. Never negative. */
+    public BigDecimal overpayment(Folio folio) {
+        return amountPaid(folio.id()).subtract(folio.total()).max(BigDecimal.ZERO);
+    }
 
-                                  RefundResult result = providerFactory.getProvider(roomPayment.provider())
-                                                                       .refund(roomPayment.stripePaymentIntentId(), refundAmount, roomPayment.cardLast4(),
-                                                                               roomPayment.id());
+    /** Whether the guest has paid anything toward this folio. */
+    public boolean hasPaid(int folioId) {
+        return amountPaid(folioId).signum() > 0;
+    }
 
-                                  if (!result.success()) {
-                                      throw new RuntimeException("Failed to refund reservation share for folio " + folio.id() + ": " + result.message());
-                                  }
+    /** The payments that count toward a folio's charges, newest first. */
+    private List<FolioPayment> stayPayments(int folioId) {
+        Set<Integer> incidentPayments = incidentChargeRequestRepository.findByFolioId(folioId).stream()
+                                                                       .map(IncidentChargeRequest::folioPaymentId)
+                                                                       .filter(Objects::nonNull)
+                                                                       .collect(Collectors.toSet());
 
-                                  BigDecimal retainedAmount = roomPayment.capturedAmount().subtract(refundAmount);
+        return folioPaymentRepository.findByFolioId(folioId).stream()
+                                     .filter(p -> p.kind() == PaymentKind.ROOM
+                                                  || (p.kind() == PaymentKind.INCIDENT_CHARGE && !incidentPayments.contains(p.id())))
+                                     .filter(p -> p.status() == PaymentStatus.CAPTURED || p.status() == PaymentStatus.PARTIALLY_REFUNDED)
+                                     .filter(p -> p.capturedAmount() != null && p.capturedAmount().signum() > 0)
+                                     .sorted(Comparator.comparing(FolioPayment::createdAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                                                       .thenComparingInt(FolioPayment::id)
+                                                       .reversed())
+                                     .toList();
+    }
 
-                                  folioPaymentRepository.save(new FolioPayment(roomPayment.id(), roomPayment.folioId(), roomPayment.reservationId(),
-                                          roomPayment.kind(), roomPayment.provider(), roomPayment.stripePaymentIntentId(), roomPayment.cardLast4(),
-                                          PaymentStatus.PARTIALLY_REFUNDED, roomPayment.authorizedAmount(), retainedAmount, null,
-                                          roomPayment.createdAt(), LocalDateTime.now()));
-                              });
+    /**
+     * Gives back {@code amount} of what the guest paid toward this folio, newest payment first and
+     * never more than was paid. Card payments are refunded through their provider. Record-only and
+     * outside-the-system payments are only recorded, since staff hand that money back themselves.
+     * Returns how much was refunded.
+     */
+    public BigDecimal refund(Folio folio, BigDecimal amount) {
+        BigDecimal left = amount.max(BigDecimal.ZERO);
+        BigDecimal refunded = BigDecimal.ZERO;
+
+        for (FolioPayment payment : stayPayments(folio.id())) {
+            if (left.signum() <= 0) {
+                break;
+            }
+
+            BigDecimal portion = left.min(payment.capturedAmount());
+
+            RefundResult result = providerFactory.getProvider(payment.provider())
+                                                 .refund(payment.stripePaymentIntentId(), portion, payment.cardLast4(), payment.id());
+
+            if (!result.success()) {
+                throw new RuntimeException("Failed to refund " + portion + " on folio " + folio.id() + ": " + result.message());
+            }
+
+            folioPaymentRepository.save(new FolioPayment(payment.id(), payment.folioId(), payment.reservationId(), payment.kind(),
+                    payment.provider(), payment.stripePaymentIntentId(), payment.cardLast4(), PaymentStatus.PARTIALLY_REFUNDED,
+                    payment.authorizedAmount(), payment.capturedAmount().subtract(portion), null, payment.createdAt(),
+                    LocalDateTime.now()));
+
+            left = left.subtract(portion);
+            refunded = refunded.add(portion);
+        }
+
+        if (left.signum() > 0) {
+            LOGGER.info("Refund on folio {} stopped at {}: only that much was paid", folio.id(), refunded);
+        }
+
+        return refunded;
+    }
+
+    /** Refunds whatever's been paid beyond the folio's total. Returns how much was refunded. */
+    public BigDecimal refundOverpayment(Folio folio) {
+        BigDecimal over = overpayment(folio);
+        return over.signum() > 0 ? refund(folio, over) : BigDecimal.ZERO;
+    }
+
+    /**
+     * Records a payment the guest made outside the system (cash, a standalone terminal, paper
+     * records from before the app) as paid toward the stay. Nothing is charged.
+     */
+    public FolioPayment recordPaymentOutsideSystem(Folio folio, Integer reservationId, BigDecimal amount) {
+        LocalDateTime now = LocalDateTime.now();
+
+        return folioPaymentRepository.save(new FolioPayment(0, folio.id(), reservationId, PaymentKind.ROOM,
+                ProviderFactory.PAID_OUTSIDE_SYSTEM_PROVIDER, "OUTSIDE-" + java.util.UUID.randomUUID(), null,
+                PaymentStatus.CAPTURED, amount, amount, null, now, now));
     }
 
     public FolioPayment chargeCardPresent(Folio folio, BigDecimal amount, String providerName, String paymentMethodId,

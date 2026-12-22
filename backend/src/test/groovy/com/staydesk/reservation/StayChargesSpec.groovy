@@ -365,23 +365,4 @@ class StayChargesSpec extends Specification {
         saved.size() == 2
         saved.every { it.description() == "GUEST ROOM" }
     }
-
-    private static StayQuote quoteOf(int nights, BigDecimal total) {
-        def charges = (0..<nights).collect { i -> new NightCharge(LocalDate.of(2026, 7, 10).plusDays(i), total / nights, "BASE") }
-        new StayQuote(Rate.RateType.NIGHTLY, charges, total)
-    }
-
-    @Unroll
-    def "refundDue for #before.nights().size() nights at #before.total() -> #after.nights().size() at #after.total() with #extras/night extras is #expected"() {
-        expect:
-        StayCharges.refundDue(before, after, extras).compareTo(expected) == 0
-
-        where:
-        before                  | after                   | extras || expected
-        quoteOf(3, 240.00)      | quoteOf(2, 160.00)      | 25.00  || 105.00   // shortened: a night plus its extras
-        quoteOf(3, 300.00)      | quoteOf(2, 160.00)      | 25.00  || 165.00   // shortened and cheaper rate together
-        quoteOf(3, 300.00)      | quoteOf(3, 240.00)      | 25.00  || 60.00    // same nights, cheaper: no extras back
-        quoteOf(2, 160.00)      | quoteOf(3, 240.00)      | 25.00  || 0.00     // extended: nothing owed back
-        quoteOf(3, 240.00)      | quoteOf(3, 300.00)      | 0.00   || 0.00     // pricier: never negative
-    }
 }

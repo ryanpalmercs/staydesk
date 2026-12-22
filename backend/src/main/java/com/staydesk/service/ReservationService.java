@@ -299,22 +299,17 @@ public class ReservationService {
             throw new FolioNotFoundException();
         }
 
-        if (paymentService.isRoomPaymentSettled(folioId)) {
+        // What's on the folio and not yet paid: the stay's nights at the price on the folio (a
+        // paper stay's price, an override) plus extras, less anything already paid.
+        BigDecimal due = paymentService.balanceDue(folio);
+
+        if (due.signum() <= 0) {
             throw new StayAlreadySettledException();
         }
 
-        BigDecimal combinedAmount = reservations.stream()
-                                                .map(this::estimateStayAmount)
-                                                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        paymentService.chargeFullStay(folio, combinedAmount, providerName, paymentToken,
-                resolveGuestEmail(reservations.getFirst().guestId()));
+        paymentService.chargeFullStay(folio, due, providerName, paymentToken, resolveGuestEmail(reservations.getFirst().guestId()));
 
         return folio;
-    }
-
-    private BigDecimal estimateStayAmount(Reservation reservation) {
-        return quote(reservation).total();
     }
 
     /** {@code rateType} is accepted for API compatibility and ignored: the tier comes from the nights. */
@@ -385,7 +380,7 @@ public class ReservationService {
         boolean shortening = ChronoUnit.DAYS.between(changes.checkInDate(), changes.checkOutDate())
                 < ChronoUnit.DAYS.between(existing.checkInDate(), existing.checkOutDate());
 
-        boolean paid = paymentService.isRoomPaymentSettled(existing.folioId());
+        boolean paid = paymentService.hasPaid(existing.folioId());
         boolean shorteningNeedsManager = shortening && (checkedIn || paid);
 
         if (shorteningNeedsManager) {
@@ -427,42 +422,44 @@ public class ReservationService {
             }
         }
 
-        // Lowering what a paid guest owes is a refund, so it needs a manager too. Both checks are
-        // done before anything is saved, and one approval covers the whole edit.
-        BigDecimal refund = paid
-                ? StayCharges.refundDue(quote(existing), quote, stayCharges.perNightExtrasPerNight(existing))
-                : BigDecimal.ZERO;
-
-        if (!shorteningNeedsManager && refund.signum() > 0 && (approverUsername == null || approverUsername.isBlank())) {
-            throw new ApprovalRequiredException("This change lowers what the guest paid, so it needs a manager's approval. "
-                    + "The difference is refunded.");
-        }
-
-        ManagerApprovalService.ManagerApproval approval = null;
-        Folio folio = null;
-
-        if (shorteningNeedsManager || refund.signum() > 0) {
-            folio = folioRepository.findById(existing.folioId()).orElseThrow(FolioNotFoundException::new);
-            approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
-        }
-
         Reservation updated = new Reservation(id, existing.folioId(), changes.guestId(), existing.roomId(), changes.roomTypeId(),
                 changes.checkInDate(), changes.checkOutDate(), existing.status(), existing.checkedInAt(), existing.checkedOutAt(),
                 quote.tier(), changes.guestCount(), existing.channel(), existing.legalHold(), existing.createdAt(), LocalDateTime.now(),
                 existing.confirmationCode(), changes.specialRequests());
 
         Reservation saved = reservationRepository.save(updated);
-        stayCharges.repriceIfActive(saved);
+        Optional<Folio> repriced = stayCharges.repriceIfActive(saved);
 
-        if (approval != null) {
+        // Whatever the guest has now paid beyond the new total goes back to them, which needs a
+        // manager. Asking (and checking the PIN) after the save is safe: refusing throws, and the
+        // transaction undoes the save. One approval covers the whole edit.
+        Folio folio = null;
+        BigDecimal refund = BigDecimal.ZERO;
+
+        if (paid) {
+            folio = repriced.orElseGet(() -> folioRepository.findById(existing.folioId()).orElseThrow(FolioNotFoundException::new));
+            refund = paymentService.overpayment(folio);
+        }
+
+        boolean needsManager = shorteningNeedsManager || refund.signum() > 0;
+
+        if (needsManager && (approverUsername == null || approverUsername.isBlank())) {
+            throw new ApprovalRequiredException("This change lowers what the guest paid, so it needs a manager's approval. "
+                    + "The difference is refunded.");
+        }
+
+        if (needsManager) {
+            ManagerApprovalService.ManagerApproval approval = managerApprovalService.approve(requesterEmployeeId, approverUsername,
+                    approverPin);
+
             managerApprovalService.record(approval, requesterEmployeeId,
                     shorteningNeedsManager ? ManagerApprovalRecord.SHORTEN_STAY : ManagerApprovalRecord.LOWER_STAY_TOTAL,
-                    id, folio.id(), refund, describeEdit(existing, saved));
+                    id, existing.folioId(), refund, describeEdit(existing, saved));
 
             // Last, because money sent back to the card can't be undone: if anything above had
             // failed, the whole edit rolls back and no refund is sent.
             if (refund.signum() > 0) {
-                paymentService.refundReservationShare(folio, refund, BigDecimal.ZERO);
+                paymentService.refund(folio, refund);
             }
         }
 
@@ -515,14 +512,22 @@ public class ReservationService {
             throw new InvalidReservationException();
         }
 
-        if (paymentService.isRoomPaymentSettled(reservation.folioId())) {
+        Folio current = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+
+        // Already paid: refuse before changing anything.
+        if (paymentService.balanceDue(current).signum() <= 0) {
             throw new StayAlreadySettledException();
         }
 
         PaymentSourceResolver.ResolvedPayment resolved = paymentSourceResolver.resolve(payment);
         Folio folio = stayCharges.reprice(reservation);
+        BigDecimal due = paymentService.balanceDue(folio);
 
-        paymentService.chargeFullStay(folio, folio.total(), resolved.providerName(), resolved.token(), resolveGuestEmail(reservation.guestId()));
+        if (due.signum() <= 0) {
+            throw new StayAlreadySettledException();
+        }
+
+        paymentService.chargeFullStay(folio, due, resolved.providerName(), resolved.token(), resolveGuestEmail(reservation.guestId()));
 
         return reservation;
     }
@@ -531,7 +536,10 @@ public class ReservationService {
         Reservation reservation = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
         Folio folio = folioRepository.getFolioByReservationId(reservation.id()).orElseThrow(FolioNotFoundException::new);
 
-        return new CheckInEstimateResponse(folio.total(), !paymentService.isRoomPaymentSettled(folio.id()));
+        BigDecimal due = paymentService.balanceDue(folio);
+
+        // What check-in will charge for the room: the balance still owed, if any.
+        return new CheckInEstimateResponse(due, due.signum() > 0);
     }
 
     @Transactional
