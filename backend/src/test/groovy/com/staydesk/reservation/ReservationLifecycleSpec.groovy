@@ -1244,8 +1244,12 @@ class ReservationLifecycleSpec extends Specification {
         then:
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
         1 * stayCharges.reprice({ it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> folio
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, BigDecimal.ZERO)
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, _)
+
+        then: "the refund goes out last, after everything else is saved"
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, BigDecimal.ZERO)
+
+        and:
         result.reservation().checkOutDate() == LocalDate.of(2026, 7, 12)
         result.amountRefunded().compareTo(BigDecimal.valueOf(105)) == 0
     }

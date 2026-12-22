@@ -1,3 +1,4 @@
+import { cardOnFilePayment, cardPayment, terminalPayment } from './paymentSource.js'
 import api from './baseApi.js'
 
 export function getReservations() {
@@ -14,6 +15,11 @@ export function createReservation(reservation) {
 
 export function updateReservation(id, reservation) {
     return api.put(`/reservations/${id}`, reservation)
+}
+
+// Corrects a stay booked too long by mistake. Needs a manager; the removed nights are refunded.
+export function shortenStay(id, checkOutDate, approverUsername, approverPin) {
+    return api.post(`/reservations/${id}/shorten`, { checkOutDate, approverUsername, approverPin })
 }
 
 export function deleteReservation(id) {
@@ -33,11 +39,19 @@ export function moveRoom(id, roomId) {
 }
 
 export function checkIn(id, roomId, incidentalsPaymentMethodId, roomPaymentMethodId) {
-    return api.post(`/reservations/${id}/check-in`, { roomId, incidentalsPaymentMethodId, roomPaymentMethodId })
+    return api.post(`/reservations/${id}/check-in`, {
+        roomId,
+        incidentalsPayment: cardPayment(incidentalsPaymentMethodId),
+        roomPayment: roomPaymentMethodId ? cardPayment(roomPaymentMethodId) : null
+    })
 }
 
 export function checkInTerminal(id, roomId, posDeviceId = null) {
-    return api.post(`/reservations/${id}/check-in/terminal`, { roomId, posDeviceId })
+    return api.post(`/reservations/${id}/check-in`, {
+        roomId,
+        incidentalsPayment: terminalPayment(posDeviceId),
+        roomPayment: terminalPayment(posDeviceId)
+    })
 }
 
 export function checkOut(id) {
@@ -45,19 +59,19 @@ export function checkOut(id) {
 }
 
 export function payFullStayNow(id, roomPaymentMethodId) {
-    return api.post(`/reservations/${id}/pay-full-stay`, { roomPaymentMethodId })
+    return api.post(`/reservations/${id}/pay-full-stay`, { payment: cardPayment(roomPaymentMethodId) })
 }
 
 export function payFullStayNowTerminal(id, posDeviceId = null) {
-    return api.post(`/reservations/${id}/pay-full-stay/terminal`, { posDeviceId })
+    return api.post(`/reservations/${id}/pay-full-stay`, { payment: terminalPayment(posDeviceId) })
 }
 
 export function extendStay(id, checkOutDate) {
-    return api.post(`/reservations/${id}/extend`, { checkOutDate })
+    return api.post(`/reservations/${id}/extend`, { checkOutDate, payment: cardOnFilePayment() })
 }
 
 export function extendStayTerminal(id, checkOutDate, posDeviceId = null) {
-    return api.post(`/reservations/${id}/extend/terminal`, { checkOutDate, posDeviceId })
+    return api.post(`/reservations/${id}/extend`, { checkOutDate, payment: terminalPayment(posDeviceId) })
 }
 
 export function cancelReservation(id) {

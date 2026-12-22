@@ -1,5 +1,6 @@
 package com.staydesk.service;
 
+import com.staydesk.exception.ApprovalRequiredException;
 import com.staydesk.exception.DateConflictException;
 import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
@@ -40,6 +41,7 @@ import com.staydesk.security.PiiCipher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -69,6 +71,7 @@ public class ReservationService {
     private final PaymentSourceResolver paymentSourceResolver;
     private final PiiCipher piiCipher;
     private final ManagerApprovalService managerApprovalService;
+    private final Clock clock;
 
     private static final String BACKLOG_PLACEHOLDER_PHONE = "0000000000";
     private static final int STANDARD_CHECK_IN_HOUR = 15;
@@ -79,7 +82,7 @@ public class ReservationService {
                               PaymentService paymentService, FolioService folioService, GuestRepository guestRepository,
                               SmsService smsService, EmailService emailService, ProviderFactory providerFactory,
                               PaymentSourceResolver paymentSourceResolver, PiiCipher piiCipher,
-                              ManagerApprovalService managerApprovalService) {
+                              ManagerApprovalService managerApprovalService, Clock clock) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
@@ -96,6 +99,7 @@ public class ReservationService {
         this.paymentSourceResolver = paymentSourceResolver;
         this.piiCipher = piiCipher;
         this.managerApprovalService = managerApprovalService;
+        this.clock = clock;
     }
 
     private StayQuote quote(Reservation reservation) {
@@ -316,20 +320,20 @@ public class ReservationService {
     /** {@code rateType} is accepted for API compatibility and ignored: the tier comes from the nights. */
     public ReservationEstimateResponse estimateTotal(Rate.RateType rateType, int guestCount, LocalDate checkInDate,
                                                      LocalDate checkOutDate, Integer guestId) {
-        BigDecimal total = quote(checkInDate, checkOutDate, guestCount, null, guestId).total();
+        StayQuote quote = quote(checkInDate, checkOutDate, guestCount, null, guestId);
 
-        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total);
+        return new ReservationEstimateResponse(quote.total(), BigDecimal.ZERO, quote.total(), quote.nights());
     }
 
     public ReservationEstimateResponse estimateTotalWithExtras(Rate.RateType rateType, int guestCount, LocalDate checkInDate,
                                                                LocalDate checkOutDate, Integer guestId,
                                                                List<FolioService.ExtraSelection> extraSelections) {
-        BigDecimal roomTotal = quote(checkInDate, checkOutDate, guestCount, null, guestId).total();
+        StayQuote quote = quote(checkInDate, checkOutDate, guestCount, null, guestId);
 
         long nights = ChronoUnit.DAYS.between(checkInDate, checkOutDate);
-        BigDecimal total = roomTotal.add(folioService.priceExtras(extraSelections, nights));
+        BigDecimal total = quote.total().add(folioService.priceExtras(extraSelections, nights));
 
-        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total);
+        return new ReservationEstimateResponse(total, BigDecimal.ZERO, total, quote.nights());
     }
 
     /**
@@ -337,8 +341,8 @@ public class ReservationService {
      * type, guest and special requests. Status, check-in/out timestamps, channel, creation time and
      * rate tier always come from the server. A checked-in guest's check-in date and room type are
      * locked (use Move Room to change rooms). A checked-in or paid stay can be lengthened here but
-     * not shortened: that needs a manager (shortenStay), or checkout for leaving early. A stay
-     * that's over can't be edited.
+     * not shortened without a manager (see the approving overload), or checkout for leaving early.
+     * A stay that's over can't be edited.
      */
     @Transactional
     public Reservation updateReservation(int id, Reservation changes) {
@@ -347,10 +351,12 @@ public class ReservationService {
 
     /**
      * As {@link #updateReservation(int, Reservation)}, with a manager's approval for an edit that
-     * lowers a paid stay's total (a lower guest count, a cheaper room type, cheaper dates). That
-     * edit is refunded the difference and the approval is recorded; without a valid approval it's
-     * refused and nothing changes. Edits that raise or keep the total, or touch an unpaid stay, need
-     * no approval.
+     * needs one: shortening a checked-in or paid stay (the checkout date moves earlier), or lowering
+     * a paid stay's total (a lower guest count, a cheaper room type, cheaper dates). One approval
+     * covers the whole edit, so shortening plus a guest change is a single save: every check runs
+     * first, the PIN is checked once, the changes are saved and recorded, and the refund (the
+     * combined difference, if the room was paid) goes out last. If anything is refused or fails,
+     * nothing changes. Edits that need no approval ignore the credentials.
      */
     @Transactional
     public Reservation updateReservation(int id, Reservation changes, UUID requesterEmployeeId, String approverUsername,
@@ -364,22 +370,38 @@ public class ReservationService {
         }
 
         // A checked-in guest's check-in date and room type are locked (Move Room changes rooms).
-        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN
-                && (!changes.checkInDate().equals(existing.checkInDate())
-                    || !Objects.equals(changes.roomTypeId(), existing.roomTypeId()))) {
-            throw new InvalidReservationException();
+        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN && !changes.checkInDate().equals(existing.checkInDate())) {
+            throw new InvalidReservationException("A checked-in guest's check-in date can't change.");
         }
 
-        // Shortening a stay that's checked in or already paid would quietly drop money. It goes
-        // through shortenStay, which needs a manager's PIN and refunds the difference; leaving
-        // early goes through checkout. An unpaid booking can still be shortened freely here.
+        if (existing.status() == Reservation.ReservationStatus.CHECKED_IN && !Objects.equals(changes.roomTypeId(), existing.roomTypeId())) {
+            throw new InvalidReservationException("Use Change Room to move a checked-in guest.");
+        }
+
+        // Shortening a stay that's checked in or already paid would quietly drop money, so it needs
+        // a manager and refunds the removed nights; leaving early goes through checkout instead.
+        // An unpaid booking can still be shortened freely.
+        boolean checkedIn = existing.status() == Reservation.ReservationStatus.CHECKED_IN;
         boolean shortening = ChronoUnit.DAYS.between(changes.checkInDate(), changes.checkOutDate())
                 < ChronoUnit.DAYS.between(existing.checkInDate(), existing.checkOutDate());
 
         boolean paid = paymentService.isRoomPaymentSettled(existing.folioId());
+        boolean shorteningNeedsManager = shortening && (checkedIn || paid);
 
-        if (shortening && (existing.status() == Reservation.ReservationStatus.CHECKED_IN || paid)) {
-            throw new InvalidReservationException();
+        if (shorteningNeedsManager) {
+            if (!changes.checkInDate().equals(existing.checkInDate())) {
+                throw new InvalidReservationException("To shorten a paid stay, move the checkout date instead of the check-in date.");
+            }
+
+            // Nights already stayed aren't refunded this way; a guest leaving early is checked out.
+            if (checkedIn && changes.checkOutDate().isBefore(LocalDate.now(clock))) {
+                throw new InvalidReservationException("A checked-in guest's checkout can't be moved before today. "
+                        + "If they're leaving early, check them out instead.");
+            }
+
+            if (approverUsername == null || approverUsername.isBlank()) {
+                throw new ApprovalRequiredException("Shortening this stay needs a manager's approval. The removed nights are refunded.");
+            }
         }
 
         StayQuote quote = quote(changes.checkInDate(), changes.checkOutDate(), changes.guestCount(), changes.roomTypeId(),
@@ -405,11 +427,22 @@ public class ReservationService {
             }
         }
 
-        // Lowering what a paid guest owes is a refund, so it needs a manager, checked before anything is saved.
-        BigDecimal priceDrop = quote(existing).total().subtract(quote.total());
-        ManagerApprovalService.ManagerApproval approval = null;
+        // Lowering what a paid guest owes is a refund, so it needs a manager too. Both checks are
+        // done before anything is saved, and one approval covers the whole edit.
+        BigDecimal refund = paid
+                ? StayCharges.refundDue(quote(existing), quote, stayCharges.perNightExtrasPerNight(existing))
+                : BigDecimal.ZERO;
 
-        if (paid && priceDrop.signum() > 0) {
+        if (!shorteningNeedsManager && refund.signum() > 0 && (approverUsername == null || approverUsername.isBlank())) {
+            throw new ApprovalRequiredException("This change lowers what the guest paid, so it needs a manager's approval. "
+                    + "The difference is refunded.");
+        }
+
+        ManagerApprovalService.ManagerApproval approval = null;
+        Folio folio = null;
+
+        if (shorteningNeedsManager || refund.signum() > 0) {
+            folio = folioRepository.findById(existing.folioId()).orElseThrow(FolioNotFoundException::new);
             approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
         }
 
@@ -422,10 +455,15 @@ public class ReservationService {
         stayCharges.repriceIfActive(saved);
 
         if (approval != null) {
-            Folio folio = folioRepository.findById(existing.folioId()).orElseThrow(FolioNotFoundException::new);
-            paymentService.refundReservationShare(folio, priceDrop, BigDecimal.ZERO);
-            managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.LOWER_STAY_TOTAL, id, folio.id(),
-                    priceDrop, describeEdit(existing, saved));
+            managerApprovalService.record(approval, requesterEmployeeId,
+                    shorteningNeedsManager ? ManagerApprovalRecord.SHORTEN_STAY : ManagerApprovalRecord.LOWER_STAY_TOTAL,
+                    id, folio.id(), refund, describeEdit(existing, saved));
+
+            // Last, because money sent back to the card can't be undone: if anything above had
+            // failed, the whole edit rolls back and no refund is sent.
+            if (refund.signum() > 0) {
+                paymentService.refundReservationShare(folio, refund, BigDecimal.ZERO);
+            }
         }
 
         return saved;

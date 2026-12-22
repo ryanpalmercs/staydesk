@@ -1,3 +1,4 @@
+import { cardPayment, terminalPayment } from './paymentSource.js'
 import api from './baseApi'
 
 export function getFolioByReservationId(reservationId) {
@@ -33,11 +34,11 @@ export function getFolioIncidentCharges(folioId) {
 }
 
 export function settleWalkInStay(folioId, roomPaymentMethodId) {
-    return api.post(`/folios/${folioId}/settle-stay`, { roomPaymentMethodId })
+    return api.post(`/folios/${folioId}/settle-stay`, { payment: cardPayment(roomPaymentMethodId) })
 }
 
 export function settleWalkInStayTerminal(folioId, posDeviceId) {
-    return api.post(`/folios/${folioId}/settle-stay/terminal`, { posDeviceId })
+    return api.post(`/folios/${folioId}/settle-stay`, { payment: terminalPayment(posDeviceId) })
 }
 
 export function getCapturePreview(folioId) {

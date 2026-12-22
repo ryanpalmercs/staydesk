@@ -1,4 +1,7 @@
 package com.staydesk.model.request;
 
-public record SettleStayRequest(String roomPaymentMethodId) {
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+
+public record SettleStayRequest(@NotNull @Valid PaymentSourceRequest payment) {
 }
