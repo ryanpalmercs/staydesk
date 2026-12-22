@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { configDefaults } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import basicSsl from '@vitejs/plugin-basic-ssl'
@@ -50,6 +51,11 @@ export default defineConfig({
         __APP_VERSION__: JSON.stringify(resolveAppVersion()),
         __APP_TAG__: JSON.stringify(resolveAppTag())
     },
+    // Scan all the source on startup, so Vite doesn't discover a new dependency partway through a
+    // session and force a full page reload (which also broke the Playwright smoke tests).
+    optimizeDeps: {
+        entries: ['index.html', 'src/**/*.{js,jsx}', '!src/**/*.test.{js,jsx}']
+    },
     server: {
         port: 5174,
         https: hasTrustedCert
@@ -64,6 +70,8 @@ export default defineConfig({
     },
     test: {
         environment: 'jsdom',
-        setupFiles: ['./src/test/setup.js']
+        setupFiles: ['./src/test/setup.js'],
+        // e2e/ holds the Playwright smoke tests, run with `npm run e2e`, not Vitest.
+        exclude: [...configDefaults.exclude, 'e2e/**']
     }
 })

@@ -39,7 +39,7 @@ function Modal({ onClose, size = "md", scrollable = false, padded = true, isDirt
             className="fixed inset-0 bg-black/40 flex items-start justify-center overflow-y-auto z-50 py-8"
             onClick={requestClose}
         >
-            <div className={boxClasses} onClick={e => e.stopPropagation()}>
+            <div className={boxClasses} role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
                 {children}
             </div>
 
