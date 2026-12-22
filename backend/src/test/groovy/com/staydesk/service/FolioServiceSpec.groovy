@@ -5,7 +5,9 @@ import com.staydesk.exception.FolioClosedException
 import com.staydesk.exception.FolioNotFoundException
 import com.staydesk.model.Extra
 import com.staydesk.model.Folio
+import com.staydesk.model.FolioItem
 import com.staydesk.model.PropertySetting
+import com.staydesk.model.Rate
 import com.staydesk.model.Reservation
 import com.staydesk.repository.ExtraRepository
 import com.staydesk.repository.FolioItemRepository
@@ -33,7 +35,7 @@ class FolioServiceSpec extends Specification {
 
     private static Reservation reservationFor(LocalDate checkIn, LocalDate checkOut) {
         new Reservation(10, 1, 1, 1, 1, checkIn, checkOut, Reservation.ReservationStatus.CHECKED_IN, null, null,
-                com.staydesk.model.Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false,
+                Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false,
                 LocalDateTime.now(), LocalDateTime.now(), null, null)
     }
 
@@ -65,7 +67,7 @@ class FolioServiceSpec extends Specification {
         0 * reservationRepository.findByFolioId(_)
         1 * folioItemRepository.save({ it.description() == "LATE CHECKOUT X2" && it.amount().compareTo(BigDecimal.valueOf(40)) == 0 &&
                 it.extraId() == 1 && it.quantity() == 2 })
-        result.total().compareTo(BigDecimal.valueOf(40)) == 0
+        result.total() == BigDecimal.valueOf(40)
     }
 
     def "addExtra charges a PER_NIGHT extra as price times quantity times nights of stay"() {
@@ -80,9 +82,9 @@ class FolioServiceSpec extends Specification {
         def result = service.addExtra(1, 2, 1)
 
         then:
-        3 * folioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.CHARGE && it.description() == "PET FEE" &&
+        3 * folioItemRepository.save({ it.type() == FolioItem.FolioItemType.CHARGE && it.description() == "PET FEE" &&
                 it.amount().compareTo(BigDecimal.valueOf(25)) == 0 && it.extraId() == 2 && it.quantity() == 1 })
-        result.total().compareTo(BigDecimal.valueOf(75)) == 0
+        result.total() == BigDecimal.valueOf(75)
     }
 
     def "addExtra multiplies quantity and nights together for a PER_NIGHT extra"() {
@@ -97,9 +99,9 @@ class FolioServiceSpec extends Specification {
         def result = service.addExtra(1, 2, 2)
 
         then:
-        3 * folioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.CHARGE && it.description() == "PET FEE X2" &&
+        3 * folioItemRepository.save({ it.type() == FolioItem.FolioItemType.CHARGE && it.description() == "PET FEE X2" &&
                 it.amount().compareTo(BigDecimal.valueOf(50)) == 0 && it.extraId() == 2 && it.quantity() == 2 })
-        result.total().compareTo(BigDecimal.valueOf(150)) == 0
+        result.total() == BigDecimal.valueOf(150)
     }
 
     def "addExtra throws FolioClosedException for a CLOSED folio"() {
@@ -142,14 +144,14 @@ class FolioServiceSpec extends Specification {
 
     def "distinctPerNightExtras returns only PER_NIGHT extras, deduped by extra with their original quantity"() {
         given:
-        def flatItem = new com.staydesk.model.FolioItem(1, 1, "Late Checkout", BigDecimal.valueOf(20),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, 1, 1, LocalDateTime.now(), LocalDateTime.now())
-        def petFeeFirst = new com.staydesk.model.FolioItem(2, 1, "Pet Fee x3 nights", BigDecimal.valueOf(75),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, 2, 2, LocalDateTime.now(), LocalDateTime.now())
-        def petFeeTopUp = new com.staydesk.model.FolioItem(3, 1, "Pet Fee x2 x2 nights (extended)", BigDecimal.valueOf(100),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, 2, 2, LocalDateTime.now(), LocalDateTime.now())
-        def taxItem = new com.staydesk.model.FolioItem(4, 1, "Pet Fee x3 nights TAX", BigDecimal.valueOf(5),
-                com.staydesk.model.FolioItem.FolioItemType.TAX, null, null, LocalDateTime.now(), LocalDateTime.now())
+        def flatItem = new FolioItem(1, 1, "Late Checkout", BigDecimal.valueOf(20),
+                FolioItem.FolioItemType.CHARGE, 1, 1, LocalDateTime.now(), LocalDateTime.now(), null)
+        def petFeeFirst = new FolioItem(2, 1, "Pet Fee x3 nights", BigDecimal.valueOf(75),
+                FolioItem.FolioItemType.CHARGE, 2, 2, LocalDateTime.now(), LocalDateTime.now(), null)
+        def petFeeTopUp = new FolioItem(3, 1, "Pet Fee x2 x2 nights (extended)", BigDecimal.valueOf(100),
+                FolioItem.FolioItemType.CHARGE, 2, 2, LocalDateTime.now(), LocalDateTime.now(), null)
+        def taxItem = new FolioItem(4, 1, "Pet Fee x3 nights TAX", BigDecimal.valueOf(5),
+                FolioItem.FolioItemType.TAX, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
 
         folioItemRepository.findByFolioId(1) >> [flatItem, petFeeFirst, petFeeTopUp, taxItem]
         extraRepository.findById(1) >> Optional.of(flatExtra())
@@ -162,7 +164,7 @@ class FolioServiceSpec extends Specification {
         result.size() == 1
         result[0].extraId() == 2
         result[0].extraName() == "Pet Fee"
-        result[0].unitPrice().compareTo(BigDecimal.valueOf(25)) == 0
+        result[0].unitPrice() == BigDecimal.valueOf(25)
         result[0].quantity() == 2
     }
 
@@ -178,7 +180,7 @@ class FolioServiceSpec extends Specification {
         ], 3)
 
         then:
-        result.compareTo(BigDecimal.valueOf(115)) == 0
+        result == BigDecimal.valueOf(115)
     }
 
     def "postCharge links the CHARGE item to an extra and quantity, but not the TAX item"() {
@@ -191,16 +193,16 @@ class FolioServiceSpec extends Specification {
         service.postCharge(openFolio(), "Pet Fee x3 nights (extended)", BigDecimal.valueOf(50), 2, 1)
 
         then:
-        1 * folioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.CHARGE && it.extraId() == 2 && it.quantity() == 1 })
-        1 * folioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.TAX && it.extraId() == null && it.quantity() == null })
+        1 * folioItemRepository.save({ it.type() == FolioItem.FolioItemType.CHARGE && it.extraId() == 2 && it.quantity() == 1 })
+        1 * folioItemRepository.save({ it.type() == FolioItem.FolioItemType.TAX && it.extraId() == null && it.quantity() == null })
     }
 
     def "postAdjustment posts an ADJUSTMENT item plus tax and adds both to the folio total, for a positive delta"() {
         // Uses its own locally-scoped mocks/service (rather than the shared propertySettingsService
         // field) so a non-zero tax rate can be stubbed without fighting setup()'s global "0" stub.
         given:
-        def localFolioItemRepository = Mock(com.staydesk.repository.FolioItemRepository)
-        def localFolioRepository = Mock(com.staydesk.repository.FolioRepository)
+        def localFolioItemRepository = Mock(FolioItemRepository)
+        def localFolioRepository = Mock(FolioRepository)
         def localPropertySettingsService = Mock(PropertySettingsService)
         def localService = new FolioService(localFolioRepository, localFolioItemRepository, extraRepository,
                 reservationRepository, localPropertySettingsService)
@@ -213,17 +215,17 @@ class FolioServiceSpec extends Specification {
         def result = localService.postAdjustment(openFolio(), "ROOM CHARGE RECONCILIATION", BigDecimal.valueOf(10))
 
         then:
-        1 * localFolioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.ADJUSTMENT &&
+        1 * localFolioItemRepository.save({ it.type() == FolioItem.FolioItemType.ADJUSTMENT &&
                 it.description() == "ROOM CHARGE RECONCILIATION" && it.amount().compareTo(BigDecimal.valueOf(10)) == 0 })
-        1 * localFolioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.TAX &&
+        1 * localFolioItemRepository.save({ it.type() == FolioItem.FolioItemType.TAX &&
                 it.description() == "ROOM CHARGE RECONCILIATION TAX" && it.amount().compareTo(BigDecimal.valueOf(1)) == 0 })
-        result.total().compareTo(BigDecimal.valueOf(11)) == 0
+        result.total() == BigDecimal.valueOf(11)
     }
 
     def "postAdjustment posts a negative ADJUSTMENT and tax, reducing the folio total, for a negative delta"() {
         given:
-        def localFolioItemRepository = Mock(com.staydesk.repository.FolioItemRepository)
-        def localFolioRepository = Mock(com.staydesk.repository.FolioRepository)
+        def localFolioItemRepository = Mock(FolioItemRepository)
+        def localFolioRepository = Mock(FolioRepository)
         def localPropertySettingsService = Mock(PropertySettingsService)
         def localService = new FolioService(localFolioRepository, localFolioItemRepository, extraRepository,
                 reservationRepository, localPropertySettingsService)
@@ -237,11 +239,11 @@ class FolioServiceSpec extends Specification {
         def result = localService.postAdjustment(folio, "ROOM CHARGE RECONCILIATION", BigDecimal.valueOf(-10))
 
         then:
-        1 * localFolioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.ADJUSTMENT &&
+        1 * localFolioItemRepository.save({ it.type() == FolioItem.FolioItemType.ADJUSTMENT &&
                 it.amount().compareTo(BigDecimal.valueOf(-10)) == 0 })
-        1 * localFolioItemRepository.save({ it.type() == com.staydesk.model.FolioItem.FolioItemType.TAX &&
+        1 * localFolioItemRepository.save({ it.type() == FolioItem.FolioItemType.TAX &&
                 it.amount().compareTo(BigDecimal.valueOf(-1)) == 0 })
-        result.total().compareTo(BigDecimal.valueOf(99)) == 0
+        result.total() == BigDecimal.valueOf(99)
     }
 
     def "postAdjustment is a no-op for a zero delta"() {
@@ -259,22 +261,22 @@ class FolioServiceSpec extends Specification {
 
     def "sumRoomChargesPosted sums only CHARGE items described GUEST ROOM, ignoring TAX/PAYMENT/ADJUSTMENT and other descriptions"() {
         given:
-        def roomCharge1 = new com.staydesk.model.FolioItem(1, 1, "GUEST ROOM", BigDecimal.valueOf(80),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def roomCharge2 = new com.staydesk.model.FolioItem(2, 1, "GUEST ROOM", BigDecimal.valueOf(80),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def roomTax = new com.staydesk.model.FolioItem(3, 1, "GUEST ROOM TAX", BigDecimal.valueOf(8),
-                com.staydesk.model.FolioItem.FolioItemType.TAX, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def extraCharge = new com.staydesk.model.FolioItem(4, 1, "PET FEE", BigDecimal.valueOf(25),
-                com.staydesk.model.FolioItem.FolioItemType.CHARGE, 2, 1, LocalDateTime.now(), LocalDateTime.now())
-        def adjustment = new com.staydesk.model.FolioItem(5, 1, "ROOM CHARGE RECONCILIATION", BigDecimal.valueOf(5),
-                com.staydesk.model.FolioItem.FolioItemType.ADJUSTMENT, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def payment = new com.staydesk.model.FolioItem(6, 1, "PAYMENT", BigDecimal.valueOf(160),
-                com.staydesk.model.FolioItem.FolioItemType.PAYMENT, null, null, LocalDateTime.now(), LocalDateTime.now())
+        def roomCharge1 = new FolioItem(1, 1, "GUEST ROOM", BigDecimal.valueOf(80),
+                FolioItem.FolioItemType.CHARGE, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
+        def roomCharge2 = new FolioItem(2, 1, "GUEST ROOM", BigDecimal.valueOf(80),
+                FolioItem.FolioItemType.CHARGE, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
+        def roomTax = new FolioItem(3, 1, "GUEST ROOM TAX", BigDecimal.valueOf(8),
+                FolioItem.FolioItemType.TAX, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
+        def extraCharge = new FolioItem(4, 1, "PET FEE", BigDecimal.valueOf(25),
+                FolioItem.FolioItemType.CHARGE, 2, 1, LocalDateTime.now(), LocalDateTime.now(), null)
+        def adjustment = new FolioItem(5, 1, "ROOM CHARGE RECONCILIATION", BigDecimal.valueOf(5),
+                FolioItem.FolioItemType.ADJUSTMENT, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
+        def payment = new FolioItem(6, 1, "PAYMENT", BigDecimal.valueOf(160),
+                FolioItem.FolioItemType.PAYMENT, null, null, LocalDateTime.now(), LocalDateTime.now(), null)
 
         folioItemRepository.findByFolioId(1) >> [roomCharge1, roomCharge2, roomTax, extraCharge, adjustment, payment]
 
         expect:
-        service.sumRoomChargesPosted(1).compareTo(BigDecimal.valueOf(160)) == 0
+        service.sumRoomChargesPosted(1) == BigDecimal.valueOf(160)
     }
 }

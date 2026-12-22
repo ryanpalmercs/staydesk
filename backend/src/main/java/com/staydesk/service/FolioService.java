@@ -72,10 +72,10 @@ public class FolioService {
     public Folio postCharge(Folio folio, String description, BigDecimal amount, Integer extraId, Integer quantity) {
         LocalDateTime now = LocalDateTime.now();
 
-        folioItemRepository.save(new FolioItem(0, folio.id(), description, amount, FolioItem.FolioItemType.CHARGE, extraId, quantity, now, now));
+        folioItemRepository.save(new FolioItem(0, folio.id(), description, amount, FolioItem.FolioItemType.CHARGE, extraId, quantity, now, now, null));
 
         BigDecimal tax = taxOn(amount);
-        folioItemRepository.save(new FolioItem(0, folio.id(), description + " TAX", tax, FolioItem.FolioItemType.TAX, null, null, now, now));
+        folioItemRepository.save(new FolioItem(0, folio.id(), description + " TAX", tax, FolioItem.FolioItemType.TAX, null, null, now, now, null));
 
         BigDecimal newTotal = folio.total().add(amount).add(tax);
 
@@ -90,11 +90,11 @@ public class FolioService {
 
         LocalDateTime now = LocalDateTime.now();
 
-        folioItemRepository.save(new FolioItem(0, folio.id(), description, amount, FolioItem.FolioItemType.ADJUSTMENT, null, null, now, now));
+        folioItemRepository.save(new FolioItem(0, folio.id(), description, amount, FolioItem.FolioItemType.ADJUSTMENT, null, null, now, now, null));
 
         BigDecimal tax = taxOn(amount);
         if (tax.compareTo(BigDecimal.ZERO) != 0) {
-            folioItemRepository.save(new FolioItem(0, folio.id(), description + " TAX", tax, FolioItem.FolioItemType.TAX, null, null, now, now));
+            folioItemRepository.save(new FolioItem(0, folio.id(), description + " TAX", tax, FolioItem.FolioItemType.TAX, null, null, now, now, null));
         }
 
         BigDecimal newTotal = folio.total().add(amount).add(tax);
