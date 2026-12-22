@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -73,14 +74,7 @@ public class StayCharges {
         StayQuote quote = stayPricing.quote(StayRequest.of(reservation));
         List<FolioItem> items = folioItemRepository.findByFolioId(folio.id());
 
-        // Lines from before 3.0.0 have no reservation id. They can only be claimed safely when this is
-        // the folio's only reservation; on a shared folio they're left alone.
-        boolean soleReservationOnFolio = reservationRepository.findByFolioId(folio.id()).size() <= 1;
-
-        List<FolioItem> owned = items.stream()
-                                     .filter(item -> Objects.equals(item.reservationId(), reservation.id())
-                                             || (item.reservationId() == null && soleReservationOnFolio))
-                                     .toList();
+        List<FolioItem> owned = ownedBy(reservation, items);
 
         List<FolioItem> roomLines = owned.stream().filter(StayCharges::isRoomNight).toList();
         Map<ExtraKey, BigDecimal> perNightExtras = perNightExtras(owned);
@@ -122,6 +116,49 @@ public class StayCharges {
         total = fresh.stream().map(FolioItem::amount).reduce(total, BigDecimal::add);
 
         return folioRepository.save(new Folio(folio.id(), folio.status(), total, folio.paidAt(), folio.createdAt(), now));
+    }
+
+    /**
+     * Reprices a reservation that can still change: CONFIRMED or CHECKED_IN, with an OPEN folio.
+     * Anything else is left exactly as it is. For callers reacting to an outside change (a rate
+     * override, a guest's pricing flags) that may touch many reservations.
+     */
+    @Transactional
+    public Optional<Folio> repriceIfActive(Reservation reservation) {
+        if (reservation.status() != Reservation.ReservationStatus.CONFIRMED
+                && reservation.status() != Reservation.ReservationStatus.CHECKED_IN) {
+            return Optional.empty();
+        }
+
+        boolean folioOpen = folioRepository.findById(reservation.folioId())
+                                           .map(folio -> folio.status() == Folio.FolioStatus.OPEN)
+                                           .orElse(false);
+
+        return folioOpen ? Optional.of(reprice(reservation)) : Optional.empty();
+    }
+
+    /**
+     * What this reservation's per-night extras add for each night, at the amounts originally
+     * charged. Used to estimate an extension with the same numbers {@link #reprice} will post.
+     */
+    public BigDecimal perNightExtrasPerNight(Reservation reservation) {
+        List<FolioItem> owned = ownedBy(reservation, folioItemRepository.findByFolioId(reservation.folioId()));
+
+        return perNightExtras(owned).values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /**
+     * The folio lines that belong to this reservation. Lines from before 3.0.0 have no reservation
+     * id; they're only claimed when this is the folio's only reservation. On a shared folio they're
+     * left alone.
+     */
+    private List<FolioItem> ownedBy(Reservation reservation, List<FolioItem> items) {
+        boolean soleReservationOnFolio = reservationRepository.findByFolioId(reservation.folioId()).size() <= 1;
+
+        return items.stream()
+                    .filter(item -> Objects.equals(item.reservationId(), reservation.id())
+                            || (item.reservationId() == null && soleReservationOnFolio))
+                    .toList();
     }
 
     private record ExtraKey(int extraId, String description, Integer quantity) {

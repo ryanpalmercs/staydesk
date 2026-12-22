@@ -8,9 +8,10 @@ import java.time.temporal.ChronoUnit;
 
 /**
  * The facts of a stay that pricing depends on. The rate tier isn't here: it's always derived from
- * the number of nights, never supplied by a caller.
+ * the number of nights, never supplied by a caller. {@code roomTypeId} is null for estimates made
+ * before a room type is picked; today's rules don't price by room type.
  */
-public record StayRequest(LocalDate checkIn, LocalDate checkOut, int guestCount, int roomTypeId,
+public record StayRequest(LocalDate checkIn, LocalDate checkOut, int guestCount, @Nullable Integer roomTypeId,
                           @Nullable Integer guestId) {
 
     public StayRequest {

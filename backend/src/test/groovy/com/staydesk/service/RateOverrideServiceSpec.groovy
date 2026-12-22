@@ -9,6 +9,7 @@ import com.staydesk.model.request.CreateRateOverrideRequest
 import com.staydesk.model.Reservation
 import com.staydesk.repository.RateOverrideRepository
 import com.staydesk.repository.ReservationRepository
+import com.staydesk.reservation.StayCharges
 import spock.lang.Specification
 
 import java.time.LocalDate
@@ -18,9 +19,9 @@ class RateOverrideServiceSpec extends Specification {
 
     RateOverrideRepository rateOverrideRepository = Mock()
     ReservationRepository reservationRepository = Mock()
-    ReservationService reservationService = Mock()
+    StayCharges stayCharges = Mock()
 
-    RateOverrideService rateOverrideService = new RateOverrideService(rateOverrideRepository, reservationRepository, reservationService)
+    RateOverrideService rateOverrideService = new RateOverrideService(rateOverrideRepository, reservationRepository, stayCharges)
 
     def setup() {
         reservationRepository.findActiveByRateTypeAndGuestCountOverlapping(_, _, _, _) >> []
@@ -173,7 +174,7 @@ class RateOverrideServiceSpec extends Specification {
         1 * rateOverrideRepository.deleteById(5)
     }
 
-    def "createRateOverride reconciles already-posted charges on reservations the new override covers"() {
+    def "createRateOverride reprices reservations the new override covers"() {
         given:
         def affected = reservation(1)
         rateOverrideRepository.findOverlapping(_, _, _, _, _) >> []
@@ -184,10 +185,10 @@ class RateOverrideServiceSpec extends Specification {
 
         then:
         1 * reservationRepository.findActiveByRateTypeAndGuestCountOverlapping("NIGHTLY", 2, request().startDate(), request().endDate()) >> [affected]
-        1 * reservationService.reconcileRoomCharges(affected)
+        1 * stayCharges.repriceIfActive(affected)
     }
 
-    def "updateRateOverride reconciles reservations under both the old and the new range"() {
+    def "updateRateOverride reprices reservations under both the old and the new range"() {
         given:
         def existing = new RateOverride(5, "NIGHTLY", 2, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 10),
                 BigDecimal.valueOf(140), "Old label", LocalDateTime.now(), LocalDateTime.now())
@@ -205,11 +206,11 @@ class RateOverrideServiceSpec extends Specification {
                 existing.startDate(), existing.endDate()) >> [oldRangeReservation]
         1 * reservationRepository.findActiveByRateTypeAndGuestCountOverlapping("NIGHTLY", 2,
                 request().startDate(), request().endDate()) >> [newRangeReservation]
-        1 * reservationService.reconcileRoomCharges(oldRangeReservation)
-        1 * reservationService.reconcileRoomCharges(newRangeReservation)
+        1 * stayCharges.repriceIfActive(oldRangeReservation)
+        1 * stayCharges.repriceIfActive(newRangeReservation)
     }
 
-    def "deleteRateOverride reconciles affected reservations after the override is gone"() {
+    def "deleteRateOverride reprices affected reservations after the override is gone"() {
         given:
         def existing = new RateOverride(5, "NIGHTLY", 2, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 10),
                 BigDecimal.valueOf(140), "Old label", LocalDateTime.now(), LocalDateTime.now())
@@ -225,29 +226,7 @@ class RateOverrideServiceSpec extends Specification {
         then:
         1 * reservationRepository.findActiveByRateTypeAndGuestCountOverlapping("NIGHTLY", 2,
                 existing.startDate(), existing.endDate()) >> [affected]
-        1 * reservationService.reconcileRoomCharges(affected)
+        1 * stayCharges.repriceIfActive(affected)
     }
 
-    def "reconcileAllActiveOverrides reconciles affected reservations for every existing override and returns the count checked"() {
-        given:
-        def override1 = new RateOverride(1, "NIGHTLY", 2, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 10),
-                BigDecimal.valueOf(140), "Holiday", LocalDateTime.now(), LocalDateTime.now())
-        def override2 = new RateOverride(2, "WEEKLY_5", 4, LocalDate.of(2027, 1, 1), LocalDate.of(2027, 1, 10),
-                BigDecimal.valueOf(600), "New Year", LocalDateTime.now(), LocalDateTime.now())
-        def reservationA = reservation(1)
-        def reservationB = reservation(2)
-        rateOverrideRepository.findAll() >> [override1, override2]
-
-        when:
-        def checked = rateOverrideService.reconcileAllActiveOverrides()
-
-        then:
-        1 * reservationRepository.findActiveByRateTypeAndGuestCountOverlapping("NIGHTLY", 2,
-                override1.startDate(), override1.endDate()) >> [reservationA]
-        1 * reservationRepository.findActiveByRateTypeAndGuestCountOverlapping("WEEKLY_5", 4,
-                override2.startDate(), override2.endDate()) >> [reservationB]
-        1 * reservationService.reconcileRoomCharges(reservationA)
-        1 * reservationService.reconcileRoomCharges(reservationB)
-        checked == 2
-    }
 }

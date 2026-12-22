@@ -4,6 +4,7 @@ import com.staydesk.exception.GuestNotFoundException;
 import com.staydesk.model.Guest;
 import com.staydesk.repository.GuestRepository;
 import com.staydesk.repository.ReservationRepository;
+import com.staydesk.reservation.StayCharges;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,20 +15,20 @@ public class GuestService {
 
     private final GuestRepository guestRepository;
     private final ReservationRepository reservationRepository;
-    private final ReservationService reservationService;
+    private final StayCharges stayCharges;
 
     public GuestService(GuestRepository guestRepository, ReservationRepository reservationRepository,
-                        ReservationService reservationService) {
+                        StayCharges stayCharges) {
         this.guestRepository = guestRepository;
         this.reservationRepository = reservationRepository;
-        this.reservationService = reservationService;
+        this.stayCharges = stayCharges;
     }
 
     @Transactional
     public Guest updateGuest(Guest updatedGuest) {
         Guest saved = guestRepository.save(updatedGuest);
 
-        reservationRepository.findByGuestId(saved.id()).forEach(reservationService::reconcileRoomCharges);
+        reservationRepository.findByGuestId(saved.id()).forEach(stayCharges::repriceIfActive);
 
         return saved;
     }

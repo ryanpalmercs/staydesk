@@ -93,6 +93,11 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
     }
 
+    @ExceptionHandler(FolioClosedException.class)
+    public ResponseEntity<String> handleFolioClosedException(FolioClosedException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());
+    }
+
     @ExceptionHandler(StayAlreadySettledException.class)
     public ResponseEntity<String> handleStayAlreadySettledException(StayAlreadySettledException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());

@@ -15,6 +15,7 @@ import com.staydesk.reservation.pricing.StayPricing
 import com.staydesk.reservation.pricing.StayQuote
 import com.staydesk.reservation.pricing.StayRequest
 import spock.lang.Specification
+import spock.lang.Unroll
 
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -237,5 +238,67 @@ class StayChargesSpec extends Specification {
 
         then:
         saved.every { it.type() == FolioItem.FolioItemType.CHARGE }
+    }
+
+    def "repriceIfActive reprices a CONFIRMED or CHECKED_IN stay on an open folio"() {
+        given:
+        def res = new Reservation(RES_ID, FOLIO_ID, 7, 5, 1, DEC_1, DEC_1.plusDays(2), status, null, null, Rate.RateType.NIGHTLY, 1,
+                Reservation.Channel.WALK_IN, false, NOW, NOW, "123456", null)
+        onFolio(folio(), [], [res])
+
+        when:
+        def result = stayCharges.repriceIfActive(res)
+
+        then:
+        result.isPresent()
+        result.get().total() == 120.00
+
+        where:
+        status << [Reservation.ReservationStatus.CONFIRMED, Reservation.ReservationStatus.CHECKED_IN]
+    }
+
+    @Unroll
+    def "repriceIfActive leaves a #status stay alone"() {
+        given:
+        def res = new Reservation(RES_ID, FOLIO_ID, 7, 5, 1, DEC_1, DEC_1.plusDays(2), status, null, null, Rate.RateType.NIGHTLY, 1,
+                Reservation.Channel.WALK_IN, false, NOW, NOW, "123456", null)
+        onFolio(folio(), roomNights(2, 60.00), [res])
+
+        when:
+        def result = stayCharges.repriceIfActive(res)
+
+        then:
+        result.isEmpty()
+        saved == null
+        deleted == null
+
+        where:
+        status << [Reservation.ReservationStatus.CHECKED_OUT, Reservation.ReservationStatus.CANCELLED, Reservation.ReservationStatus.NO_SHOW]
+    }
+
+    def "repriceIfActive leaves a stay on a closed folio alone instead of failing"() {
+        given:
+        def res = reservation(RES_ID, 2)
+        onFolio(folio(Folio.FolioStatus.CLOSED), roomNights(2, 60.00), [res])
+
+        when:
+        def result = stayCharges.repriceIfActive(res)
+
+        then:
+        result.isEmpty()
+        noExceptionThrown()
+        saved == null
+    }
+
+    def "perNightExtrasPerNight sums this reservation's per-night extras at the amounts originally charged"() {
+        given: "two pet-fee nights at 20.00, plus a flat extra and another room's per-night extra"
+        def mine = (1..2).collect { line("PET FEE", 20.00, FolioItem.FolioItemType.CHARGE, RES_ID, PET_FEE, 1) }
+        def flat = line("LATE CHECKOUT", 25.00, FolioItem.FolioItemType.CHARGE, RES_ID, LATE_CHECKOUT, 1)
+        def theirs = line("PET FEE", 30.00, FolioItem.FolioItemType.CHARGE, OTHER_RES_ID, PET_FEE, 1)
+        def res = reservation(RES_ID, 2)
+        onFolio(folio(), mine + [flat, theirs], [res, reservation(OTHER_RES_ID, 2)])
+
+        expect:
+        stayCharges.perNightExtrasPerNight(res) == 20.00
     }
 }

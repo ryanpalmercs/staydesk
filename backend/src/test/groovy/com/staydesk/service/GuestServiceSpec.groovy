@@ -6,6 +6,7 @@ import com.staydesk.model.Rate
 import com.staydesk.model.Reservation
 import com.staydesk.repository.GuestRepository
 import com.staydesk.repository.ReservationRepository
+import com.staydesk.reservation.StayCharges
 import spock.lang.Specification
 
 import java.time.LocalDate
@@ -15,9 +16,9 @@ class GuestServiceSpec extends Specification {
 
     GuestRepository guestRepository = Mock()
     ReservationRepository reservationRepository = Mock()
-    ReservationService reservationService = Mock()
+    StayCharges stayCharges = Mock()
 
-    GuestService service = new GuestService(guestRepository, reservationRepository, reservationService)
+    GuestService service = new GuestService(guestRepository, reservationRepository, stayCharges)
 
     private static Guest guest() {
         new Guest(7, new EncryptedString("James"), new EncryptedString("Reece"), new EncryptedString("james@example.com"),
@@ -31,7 +32,7 @@ class GuestServiceSpec extends Specification {
                 LocalDateTime.now(), LocalDateTime.now(), "123456", null)
     }
 
-    def "updateGuest saves the guest and reconciles each of their reservations"() {
+    def "updateGuest saves the guest and reprices each of their reservations"() {
         given:
         def updatedGuest = guest()
         def res1 = reservationFor(1)
@@ -44,12 +45,12 @@ class GuestServiceSpec extends Specification {
         def result = service.updateGuest(updatedGuest)
 
         then:
-        1 * reservationService.reconcileRoomCharges(res1)
-        1 * reservationService.reconcileRoomCharges(res2)
+        1 * stayCharges.repriceIfActive(res1)
+        1 * stayCharges.repriceIfActive(res2)
         result == updatedGuest
     }
 
-    def "updateGuest reconciles nothing when the guest has no reservations"() {
+    def "updateGuest reprices nothing when the guest has no reservations"() {
         given:
         def updatedGuest = guest()
 
@@ -60,6 +61,6 @@ class GuestServiceSpec extends Specification {
         service.updateGuest(updatedGuest)
 
         then:
-        0 * reservationService.reconcileRoomCharges(_)
+        0 * stayCharges.repriceIfActive(_)
     }
 }
