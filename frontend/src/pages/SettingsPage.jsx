@@ -168,6 +168,7 @@ function SettingsPage() {
     const [qbBanner, setQbBanner] = useState(null)
     const [incidentalsHoldAmount, setIncidentalsHoldAmount] = useState('')
     const [lodgingTaxRate, setLodgingTaxRate] = useState('')
+    const [cancellationWindowDays, setCancellationWindowDays] = useState('')
     const [incidentalsFocused, setIncidentalsFocused] = useState(false)
     const [taxFocused, setTaxFocused] = useState(false)
     const [saving, setSaving] = useState(false)
@@ -547,6 +548,7 @@ function SettingsPage() {
         const settings = response?.data
         const incidentals = formatPrice(settings?.find(s => s.name === 'incidentals_hold_amount')?.value)
         const taxRate = formatPercent(settings?.find(s => s.name === 'lodging_tax_rate')?.value)
+        const windowDays = settings?.find(s => s.name === 'cancellation_window_days')?.value ?? ''
         const confirmation = settings?.find(s => s.name === 'sms_confirmation_template')?.value ?? ''
         const checkInLink = settings?.find(s => s.name === 'sms_checkin_link_template')?.value ?? ''
         const checkInComplete = settings?.find(s => s.name === 'sms_checkin_complete_template')?.value ?? ''
@@ -559,6 +561,7 @@ function SettingsPage() {
 
         setIncidentalsHoldAmount(incidentals)
         setLodgingTaxRate(taxRate)
+        setCancellationWindowDays(windowDays)
         setConfirmationTemplate(confirmation)
         setCheckInLinkTemplate(checkInLink)
         setCheckInCompleteTemplate(checkInComplete)
@@ -572,6 +575,7 @@ function SettingsPage() {
         originalSettings.current = {
             incidentalsHoldAmount: incidentals,
             lodgingTaxRate: taxRate,
+            cancellationWindowDays: windowDays,
             confirmationTemplate: confirmation,
             checkInLinkTemplate: checkInLink,
             checkInCompleteTemplate: checkInComplete,
@@ -586,6 +590,7 @@ function SettingsPage() {
 
     const isDirty = incidentalsHoldAmount !== originalSettings.current.incidentalsHoldAmount
         || lodgingTaxRate !== originalSettings.current.lodgingTaxRate
+        || cancellationWindowDays !== originalSettings.current.cancellationWindowDays
         || confirmationTemplate !== originalSettings.current.confirmationTemplate
         || checkInLinkTemplate !== originalSettings.current.checkInLinkTemplate
         || checkInCompleteTemplate !== originalSettings.current.checkInCompleteTemplate
@@ -596,6 +601,9 @@ function SettingsPage() {
         || emailCheckInCompleteSubject !== originalSettings.current.emailCheckInCompleteSubject
         || emailCheckInCompleteBody !== originalSettings.current.emailCheckInCompleteBody
 
+    // Whole days, 0 to 30; an empty value would quietly fall back to the server's default.
+    const cancellationWindowValid = cancellationWindowDays !== '' && Number(cancellationWindowDays) <= 30
+
     async function handleSave() {
         console.log('isDirty:', isDirty)
         console.log('state:', { incidentalsHoldAmount, lodgingTaxRate, confirmationTemplate, checkInLinkTemplate, checkInCompleteTemplate })
@@ -605,6 +613,10 @@ function SettingsPage() {
 
         if (incidentalsHoldAmount !== originalSettings.current.incidentalsHoldAmount) {
             updates.push(updatePropertySetting('incidentals_hold_amount', formatPrice(sanitizePrice(incidentalsHoldAmount))))
+        }
+
+        if (cancellationWindowDays !== originalSettings.current.cancellationWindowDays) {
+            updates.push(updatePropertySetting('cancellation_window_days', cancellationWindowDays))
         }
 
         if (lodgingTaxRate !== originalSettings.current.lodgingTaxRate) {
@@ -655,6 +667,10 @@ function SettingsPage() {
                 case 'incidentals_hold_amount':
                     setIncidentalsHoldAmount(formatPrice(updated.value))
                     originalSettings.current.incidentalsHoldAmount = formatPrice(updated.value)
+                    break
+                case 'cancellation_window_days':
+                    setCancellationWindowDays(updated.value)
+                    originalSettings.current.cancellationWindowDays = updated.value
                     break
                 case 'lodging_tax_rate':
                     setLodgingTaxRate(formatPercent(updated.value))
@@ -731,6 +747,22 @@ function SettingsPage() {
                     <div className="mt-4">
                         <label className="block text-sm text-muted mb-1">Lodging Tax Rate</label>
                         <input type="text" className="filter-input" value={taxFocused ? lodgingTaxRate : displayPercent(lodgingTaxRate)} onChange={e => setLodgingTaxRate(e.target.value)} onBlur={() => setTaxFocused(false)} onFocus={() => setTaxFocused(true)} />
+                    </div>
+                    <div className="mt-4">
+                        <label className="block text-sm text-muted mb-1" htmlFor="cancellation-window-days">Cancellation Window (days)</label>
+                        <input
+                            id="cancellation-window-days"
+                            type="text"
+                            inputMode="numeric"
+                            className="filter-input"
+                            value={cancellationWindowDays}
+                            onChange={e => setCancellationWindowDays(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                        />
+                        <p className="text-xs text-muted mt-1">
+                            A paid booking cancelled at least this many days before check-in is refunded in full. Later
+                            cancellations and no-shows keep the first night.
+                        </p>
+                        {!cancellationWindowValid && <p className="text-xs text-error mt-1">Enter a number of days from 0 to 30.</p>}
                     </div>
                     <div className="mt-4">
                         <label className="block text-sm text-muted mb-1">Reservation Confirmation SMS</label>
@@ -819,7 +851,7 @@ function SettingsPage() {
                         </details>
                         <textarea ref={emailCheckInCompleteBodyRef} className="filter-input w-full" rows={4} value={emailCheckInCompleteBody} onChange={e => setEmailCheckInCompleteBody(e.target.value)} />
                     </div>
-                    <button className="btn-primary mt-6" onClick={handleSave} disabled={saving || !isDirty}>
+                    <button className="btn-primary mt-6" onClick={handleSave} disabled={saving || !isDirty || !cancellationWindowValid}>
                         {saving ? 'Saving...' : 'Save'}
                     </button>
                 </div>
