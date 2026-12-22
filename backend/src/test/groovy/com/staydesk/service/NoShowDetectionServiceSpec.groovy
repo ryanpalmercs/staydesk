@@ -1,5 +1,6 @@
 package com.staydesk.service
 
+import com.staydesk.reservation.ReservationLifecycle
 import com.staydesk.model.Rate
 import com.staydesk.model.Reservation
 import com.staydesk.repository.ReservationRepository
@@ -11,9 +12,9 @@ import java.time.LocalDateTime
 class NoShowDetectionServiceSpec extends Specification {
 
     ReservationRepository reservationRepository = Mock()
-    ReservationService reservationService = Mock()
+    ReservationLifecycle reservationLifecycle = Mock()
 
-    NoShowDetectionService noShowDetectionService = new NoShowDetectionService(reservationRepository, reservationService)
+    NoShowDetectionService noShowDetectionService = new NoShowDetectionService(reservationRepository, reservationLifecycle)
 
     private static Reservation candidate(int id) {
         new Reservation(id, 1, 1, null, 1, LocalDate.now().minusDays(1), LocalDate.now().plusDays(2),
@@ -29,23 +30,23 @@ class NoShowDetectionServiceSpec extends Specification {
         noShowDetectionService.detectNoShows()
 
         then:
-        1 * reservationService.markNoShow(1)
-        1 * reservationService.markNoShow(2)
-        1 * reservationService.markNoShow(3)
+        1 * reservationLifecycle.markNoShow(1)
+        1 * reservationLifecycle.markNoShow(2)
+        1 * reservationLifecycle.markNoShow(3)
     }
 
     def "isolates failures so one bad candidate doesn't block the rest"() {
         given:
         reservationRepository.findNoShowCandidates(_ as LocalDate) >> [candidate(1), candidate(2)]
-        reservationService.markNoShow(1) >> { throw new RuntimeException("refund failed") }
+        reservationLifecycle.markNoShow(1) >> { throw new RuntimeException("refund failed") }
 
         when:
         noShowDetectionService.detectNoShows()
 
         then:
         noExceptionThrown()
-        1 * reservationService.markNoShow(1)
-        1 * reservationService.markNoShow(2)
+        1 * reservationLifecycle.markNoShow(1)
+        1 * reservationLifecycle.markNoShow(2)
     }
 
     def "does nothing when there are no candidates"() {
@@ -56,6 +57,6 @@ class NoShowDetectionServiceSpec extends Specification {
         noShowDetectionService.detectNoShows()
 
         then:
-        0 * reservationService.markNoShow(_)
+        0 * reservationLifecycle.markNoShow(_)
     }
 }

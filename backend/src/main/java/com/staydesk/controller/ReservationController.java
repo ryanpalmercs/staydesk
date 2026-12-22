@@ -1,5 +1,6 @@
 package com.staydesk.controller;
 
+import com.staydesk.reservation.ReservationLifecycle;
 import com.staydesk.payment.PaymentSource;
 import com.staydesk.reservation.RoomAssignment;
 import com.staydesk.exception.AlreadyCheckedInException;
@@ -71,12 +72,14 @@ public class ReservationController {
 
     private final ReservationRepository reservationRepository;
     private final ReservationService reservationService;
+    private final ReservationLifecycle reservationLifecycle;
     private final RoomAssignment roomAssignment;
 
     public ReservationController(ReservationRepository reservationRepository, ReservationService reservationService,
-                                 RoomAssignment roomAssignment) {
+                                 ReservationLifecycle reservationLifecycle, RoomAssignment roomAssignment) {
         this.reservationRepository = reservationRepository;
         this.reservationService = reservationService;
+        this.reservationLifecycle = reservationLifecycle;
         this.roomAssignment = roomAssignment;
     }
 
@@ -198,7 +201,7 @@ public class ReservationController {
         LOGGER.info("Checking reservation in with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.checkIn(id, request.roomId(),
+            return ResponseEntity.ok(reservationLifecycle.checkIn(id, request.roomId(),
                     new PaymentSource.Card(request.incidentalsPaymentMethodId()),
                     request.roomPaymentMethodId() == null ? null : new PaymentSource.Card(request.roomPaymentMethodId())));
         } catch (RoomNotFoundException | ReservationNotFoundException | RateNotFoundException e) {
@@ -219,7 +222,7 @@ public class ReservationController {
         LOGGER.info("Checking reservation in via terminal with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.checkIn(id, request.roomId(),
+            return ResponseEntity.ok(reservationLifecycle.checkIn(id, request.roomId(),
                     new PaymentSource.Terminal(request.posDeviceId()), new PaymentSource.Terminal(request.posDeviceId())));
         } catch (PosDeviceNotFoundException | RoomNotFoundException | ReservationNotFoundException |
                  RateNotFoundException e) {
@@ -251,7 +254,7 @@ public class ReservationController {
         LOGGER.info("Checking reservation out with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.checkOut(id));
+            return ResponseEntity.ok(reservationLifecycle.checkOut(id));
         } catch (ReservationNotFoundException | RoomNotFoundException | FolioNotFoundException |
                  RateNotFoundException e) {
             return ResponseEntity.notFound().build();
@@ -278,7 +281,7 @@ public class ReservationController {
     public ResponseEntity<ReservationEstimateResponse> getExtendStayEstimate(@PathVariable Integer id,
                                                                               @RequestParam LocalDate newCheckOutDate) {
         try {
-            return ResponseEntity.ok(reservationService.estimateExtendStayCharge(id, newCheckOutDate));
+            return ResponseEntity.ok(reservationLifecycle.estimateExtendStayCharge(id, newCheckOutDate));
         } catch (RateNotFoundException e) {
             return ResponseEntity.notFound().build();
         }
@@ -288,7 +291,7 @@ public class ReservationController {
     public ResponseEntity<ExtendStayResult> extendStay(@PathVariable Integer id, @Valid @RequestBody ExtendStayRequest request) {
         LOGGER.info("Extending reservation {} to check out {}", id, request.checkOutDate());
 
-        return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate(), new PaymentSource.CardOnFile()));
+        return ResponseEntity.ok(reservationLifecycle.extendStay(id, request.checkOutDate(), new PaymentSource.CardOnFile()));
     }
 
     @PostMapping("{id}/shorten")
@@ -297,7 +300,7 @@ public class ReservationController {
         LOGGER.info("Shortening reservation {} to check out {} with manager approval from {}", id, request.checkOutDate(),
                 request.approverUsername());
 
-        return ResponseEntity.ok(reservationService.shortenStay(id, request.checkOutDate(), UUID.fromString(jwt.getSubject()),
+        return ResponseEntity.ok(reservationLifecycle.shortenStay(id, request.checkOutDate(), UUID.fromString(jwt.getSubject()),
                 request.approverUsername(), request.approverPin()));
     }
 
@@ -306,7 +309,7 @@ public class ReservationController {
                                                                 @Valid @RequestBody ExtendStayTerminalRequest request) {
         LOGGER.info("Extending reservation {} to check out {} via terminal", id, request.checkOutDate());
 
-        return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate(), new PaymentSource.Terminal(request.posDeviceId())));
+        return ResponseEntity.ok(reservationLifecycle.extendStay(id, request.checkOutDate(), new PaymentSource.Terminal(request.posDeviceId())));
     }
 
     @PostMapping("{id}/cancel")
@@ -314,7 +317,7 @@ public class ReservationController {
         LOGGER.info("Canceling reservation with id {}", id);
 
         try {
-            return ResponseEntity.ok(reservationService.cancelReservation(id));
+            return ResponseEntity.ok(reservationLifecycle.cancelReservation(id));
         } catch (ReservationNotFoundException e) {
             return ResponseEntity.notFound().build();
         } catch (CannotCancelException e) {

@@ -1,5 +1,6 @@
 package com.staydesk.service;
 
+import com.staydesk.reservation.ReservationLifecycle;
 import com.staydesk.payment.PaymentSource;
 import com.staydesk.exception.GuestNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
@@ -63,7 +64,7 @@ public class RemoteCheckInService {
     private final RoomRepository roomRepository;
     private final RoomTypeRepository roomTypeRepository;
     private final GuestRepository guestRepository;
-    private final ReservationService reservationService;
+    private final ReservationLifecycle reservationLifecycle;
     private final SmsService smsService;
     private final EmailService emailService;
     private final boolean remoteCheckInEnabled;
@@ -74,14 +75,14 @@ public class RemoteCheckInService {
     public RemoteCheckInService(RemoteCheckInTokenRepository remoteCheckInTokenRepository,
                                 ReservationRepository reservationRepository, RoomRepository roomRepository,
                                 RoomTypeRepository roomTypeRepository, GuestRepository guestRepository,
-                                ReservationService reservationService, SmsService smsService, EmailService emailService,
+                                ReservationLifecycle reservationLifecycle, SmsService smsService, EmailService emailService,
                                 @Value("${remote-checkin.enabled:false}") boolean remoteCheckInEnabled) {
         this.remoteCheckInTokenRepository = remoteCheckInTokenRepository;
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
         this.guestRepository = guestRepository;
-        this.reservationService = reservationService;
+        this.reservationLifecycle = reservationLifecycle;
         this.smsService = smsService;
         this.emailService = emailService;
         this.remoteCheckInEnabled = remoteCheckInEnabled;
@@ -201,7 +202,7 @@ public class RemoteCheckInService {
                                   .findFirst()
                                   .orElseThrow(NoRoomAvailableException::new);
 
-        CheckInResult checkInResult = reservationService.checkIn(reservation.id(), room.id(), new PaymentSource.Card(incidentalsPaymentMethodId), null);
+        CheckInResult checkInResult = reservationLifecycle.checkIn(reservation.id(), room.id(), new PaymentSource.Card(incidentalsPaymentMethodId), null);
         Reservation checkedIn = checkInResult.reservation();
 
         remoteCheckInTokenRepository.markUsed(token.id());
