@@ -110,7 +110,7 @@ function PaperStayPage() {
                         selectedGuestId={guestId}
                         start="guestList"
                         onChosen={id => { setGuestId(id); setChoosingGuest(false); setSaved(null) }}
-                        onExit={() => setChoosingGuest(!guestId)}
+                        onExit={guestId ? () => setChoosingGuest(false) : undefined}
                         onCancel={() => setChoosingGuest(!guestId)}
                     />
                 </div>

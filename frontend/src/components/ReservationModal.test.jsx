@@ -111,7 +111,6 @@ describe('ReservationModal - new walk-in reservation', () => {
     async function fillOutAndSubmitBookingForm(user) {
         render(<ReservationModal reservation={null} onSaved={vi.fn()} onClose={vi.fn()} />)
 
-        await user.click(await screen.findByRole('button', { name: 'Returning Guest' }))
         await user.click(await screen.findByText('JANE DOE'))
         await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
@@ -154,7 +153,6 @@ describe('ReservationModal - new walk-in reservation', () => {
         const user = userEvent.setup()
         render(<ReservationModal reservation={null} onSaved={vi.fn()} onClose={vi.fn()} />)
 
-        await user.click(await screen.findByRole('button', { name: 'Returning Guest' }))
         await user.click(await screen.findByText('JANE DOE'))
 
         await user.click(await screen.findByRole('button', { name: 'Edit Information' }))

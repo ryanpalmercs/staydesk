@@ -29,7 +29,6 @@ function NewReservationModal({ onSaved, onClose }) {
     const { roomTypes, guests, reloadGuests, multiRoomBookingEnabled, extras } = useReservationData({ loadExtras: true })
 
     const [step, setStep] = useState('guest')
-    const [guestStart, setGuestStart] = useState('choice')
     const [form, setForm] = useState({ guestId: '', roomTypeId: '', adults: 1, children: 0, checkInDate: '', checkOutDate: '', channel: null })
     const [roomLines, setRoomLines] = useState([{ roomTypeId: '', quantity: 1 }])
     const [stagedExtras, setStagedExtras] = useState([])
@@ -243,9 +242,9 @@ function NewReservationModal({ onSaved, onClose }) {
                     guests={guests}
                     reloadGuests={reloadGuests}
                     selectedGuestId={form.guestId}
-                    start={guestStart}
+                    start="guestList"
                     onChosen={guestId => { setForm(f => ({ ...f, guestId })); setStep('form') }}
-                    onExit={() => setStep('form')}
+                    onExit={form.guestId ? () => setStep('form') : undefined}
                     onCancel={onClose}
                 />
             )}
@@ -313,7 +312,7 @@ function NewReservationModal({ onSaved, onClose }) {
                             {error && <p className="text-sm text-error">{error}</p>}
 
                             <div className="flex justify-between gap-3">
-                                <button type="button" onClick={() => { setGuestStart('guestList'); setStep('guest') }} className="btn btn-secondary">
+                                <button type="button" onClick={() => setStep('guest')} className="btn btn-secondary">
                                     Change Guest
                                 </button>
                                 <div className="flex gap-3">
