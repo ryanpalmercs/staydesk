@@ -4,6 +4,7 @@ import { getEmployees } from '../api/employeeApi'
 import { exportTimesheets, getPayPeriodEntries } from '../api/timeEntryApi'
 import { displayPrice } from '../utils/price'
 import { syncEmployeesToQuickBooks } from '../api/payrollApi'
+import { useFeatureFlags } from '../hooks/useFeatureFlags'
 import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react'
 
 function getWeekStart(date) {
@@ -32,6 +33,7 @@ export default function PayrollPage() {
     const [loading, setLoading] = useState(true)
     const [weekStart, setWeekStart] = useState(() => getWeekStart(new Date()))
     const [exporting, setExporting] = useState(false)
+    const { flags } = useFeatureFlags()
     const [syncingEmployees, setSyncingEmployees] = useState(false)
     const [syncResult, setSyncResult] = useState(null)
     const [error, setError] = useState(null)
@@ -114,9 +116,11 @@ export default function PayrollPage() {
             <div className="page-header mb-6">
                 <h1 className="section-title">Payroll</h1>
                 <div className="flex gap-2">
-                    <button onClick={handleSyncEmployees} disabled={syncingEmployees} className="btn btn-secondary flex items-center gap-2">
-                        <RefreshCw size={16} /> {syncingEmployees ? 'Syncing...' : 'Sync Employees to QuickBooks'}
-                    </button>
+                    {flags.quickBooksPayrollEnabled && (
+                        <button onClick={handleSyncEmployees} disabled={syncingEmployees} className="btn btn-secondary flex items-center gap-2">
+                            <RefreshCw size={16} /> {syncingEmployees ? 'Syncing...' : 'Sync Employees to QuickBooks'}
+                        </button>
+                    )}
                     <button onClick={() => handleExport('csv')} disabled={exporting} className="btn btn-secondary flex items-center gap-2">
                         <Download size={16} /> CSV
                     </button>
@@ -126,7 +130,7 @@ export default function PayrollPage() {
                 </div>
             </div>
 
-            {syncResult && (
+            {flags.quickBooksPayrollEnabled && syncResult && (
                 <p className="text-sm text-muted mb-4">
                     QuickBooks employee sync: {syncResult.created} created, {syncResult.matched} matched
                     {syncResult.failed.length > 0 && `, ${syncResult.failed.length} failed (${syncResult.failed.join('; ')})`}.

@@ -1,5 +1,7 @@
 package com.staydesk.service;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.FeatureFlags;
 import com.staydesk.model.Employee;
 import com.staydesk.model.EmployeeType;
 import com.staydesk.model.QuickBooksEmployeeSyncResponse;
@@ -22,13 +24,15 @@ public class QuickBooksEmployeeSyncService {
     private final EmployeeRepository employeeRepository;
     private final EmployeeTypeRepository employeeTypeRepository;
     private final QuickBooksClient quickBooksClient;
+    private final FeatureFlags featureFlags;
 
     public QuickBooksEmployeeSyncService(EmployeeRepository employeeRepository,
                                          EmployeeTypeRepository employeeTypeRepository,
-                                         QuickBooksClient quickBooksClient) {
+                                         QuickBooksClient quickBooksClient, FeatureFlags featureFlags) {
         this.employeeRepository = employeeRepository;
         this.employeeTypeRepository = employeeTypeRepository;
         this.quickBooksClient = quickBooksClient;
+        this.featureFlags = featureFlags;
     }
 
     public QuickBooksEmployeeSyncResponse syncAll() {
@@ -41,7 +45,12 @@ public class QuickBooksEmployeeSyncService {
         return new QuickBooksEmployeeSyncResponse(created, matched, failed);
     }
 
+    /** Pushes a new or changed employee to QuickBooks. Does nothing while QuickBooks payroll is off. */
     public void syncOne(Employee employee) {
+        if (!featureFlags.isEnabled(Feature.QUICKBOOKS_PAYROLL)) {
+            return;
+        }
+
         syncEmployee(employee, isPayrollEnabledSafely(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
     }
 
@@ -90,7 +99,7 @@ public class QuickBooksEmployeeSyncService {
     }
 
     public void syncActiveStatus(String quickbooksEmployeeId, boolean active) {
-        if (quickbooksEmployeeId == null || quickbooksEmployeeId.isBlank()) {
+        if (!featureFlags.isEnabled(Feature.QUICKBOOKS_PAYROLL) || quickbooksEmployeeId == null || quickbooksEmployeeId.isBlank()) {
             return;
         }
 
