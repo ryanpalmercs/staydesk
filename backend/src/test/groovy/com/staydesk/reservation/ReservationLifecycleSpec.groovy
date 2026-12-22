@@ -21,7 +21,6 @@ import com.staydesk.model.Reservation
 import com.staydesk.model.ReusablePaymentCredential
 import com.staydesk.model.Room
 import com.staydesk.model.RoomType
-import com.staydesk.model.request.BacklogCheckInRequest
 import com.staydesk.model.request.CreateMultiRoomReservationRequest
 import com.staydesk.provider.ProviderFactory
 import com.staydesk.repository.*

@@ -22,8 +22,6 @@ import com.staydesk.model.dto.CheckInEstimateResponse;
 import com.staydesk.model.dto.ReservationEstimateResponse;
 import com.staydesk.model.ManagerApprovalRecord;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
-import com.staydesk.model.dto.SyncFoliosResult;
-import com.staydesk.model.request.BacklogCheckInRequest;
 import com.staydesk.model.request.PaperStayRequest;
 import com.staydesk.exception.GuestNotFoundException;
 import com.staydesk.exception.NoRoomAvailableException;
@@ -40,7 +38,6 @@ import com.staydesk.reservation.StayCharges;
 import com.staydesk.reservation.pricing.StayPricing;
 import com.staydesk.reservation.pricing.StayQuote;
 import com.staydesk.reservation.pricing.StayRequest;
-import com.staydesk.security.PiiCipher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
@@ -72,11 +69,9 @@ public class ReservationService {
     private final EmailService emailService;
     private final ProviderFactory providerFactory;
     private final PaymentSourceResolver paymentSourceResolver;
-    private final PiiCipher piiCipher;
     private final ManagerApprovalService managerApprovalService;
     private final Clock clock;
 
-    private static final String BACKLOG_PLACEHOLDER_PHONE = "0000000000";
     private static final int STANDARD_CHECK_IN_HOUR = 15;
 
     public ReservationService(ReservationRepository reservationRepository, RoomRepository roomRepository,
@@ -84,7 +79,7 @@ public class ReservationService {
                               FolioRepository folioRepository, StayPricing stayPricing, StayCharges stayCharges,
                               PaymentService paymentService, FolioService folioService, GuestRepository guestRepository,
                               SmsService smsService, EmailService emailService, ProviderFactory providerFactory,
-                              PaymentSourceResolver paymentSourceResolver, PiiCipher piiCipher,
+                              PaymentSourceResolver paymentSourceResolver,
                               ManagerApprovalService managerApprovalService, Clock clock) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
@@ -100,7 +95,6 @@ public class ReservationService {
         this.emailService = emailService;
         this.providerFactory = providerFactory;
         this.paymentSourceResolver = paymentSourceResolver;
-        this.piiCipher = piiCipher;
         this.managerApprovalService = managerApprovalService;
         this.clock = clock;
     }
@@ -609,83 +603,6 @@ public class ReservationService {
         }
 
         return saved;
-    }
-
-    @Transactional
-    public Reservation backlogCheckIn(BacklogCheckInRequest request) {
-        if (!request.checkOutDate().isAfter(request.checkInDate())) {
-            throw new InvalidReservationException();
-        }
-
-        Room room = roomRepository.findById(request.roomId()).orElseThrow(RoomNotFoundException::new);
-
-        if (room.status() == Room.RoomStatus.MAINTENANCE) {
-            throw new RoomUnavailableException();
-        }
-
-        boolean hasConflict = !reservationRepository.findOverlapping(room.id(), request.checkOutDate(), request.checkInDate()).isEmpty();
-
-        if (hasConflict) {
-            throw new RoomUnavailableException();
-        }
-
-        Guest guest = findOrCreateBacklogGuest(request);
-
-        LocalDateTime now = LocalDateTime.now();
-
-        String confirmationCode = generateUniqueConfirmationCode();
-
-        Rate.RateType rateType = request.rateType() != null ? request.rateType() : Rate.RateType.NIGHTLY;
-        int guestCount = request.guestCount() != null ? request.guestCount() : 1;
-
-        Folio savedFolio = folioRepository.save(new Folio(0, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, now, now));
-
-        Reservation savedReservation = reservationRepository.save(new Reservation(0, savedFolio.id(), guest.id(), room.id(), room.roomTypeId(),
-                request.checkInDate(), request.checkOutDate(), Reservation.ReservationStatus.CHECKED_IN,
-                request.checkInDate().atTime(STANDARD_CHECK_IN_HOUR, 0), null, rateType, guestCount,
-                Reservation.Channel.WALK_IN, false, now, now, confirmationCode, null));
-
-        return savedReservation;
-    }
-
-    /**
-     * backlogCheckIn (and any other CHECKED_IN reservation that's fallen behind) leaves its folio
-     * missing room charges - no payment is ever touched here, only the folio ledger, since backlog
-     * entries already got paid some other way the system doesn't know about. Reuses the exact same
-     * remaining-periods reconciliation checkIn/checkInTerminal/checkOut already do, so a reservation
-     * that's already fully posted is a no-op.
-     */
-    /** Reprices every checked-in reservation's open folio. Replaced by past-dated bookings in #502. */
-    @Transactional
-    public SyncFoliosResult syncBacklogFolios() {
-        List<String> synced = new ArrayList<>();
-
-        reservationRepository.findAll().stream()
-                             .filter(r -> r.status() == Reservation.ReservationStatus.CHECKED_IN)
-                             .forEach(r -> stayCharges.repriceIfActive(r).ifPresent(folio -> synced.add(r.confirmationCode())));
-
-        return new SyncFoliosResult(synced.size(), synced);
-    }
-
-    private Guest findOrCreateBacklogGuest(BacklogCheckInRequest request) {
-        String email = request.email() != null && !request.email().isBlank()
-                ? request.email().strip().toLowerCase()
-                : "backlog." + UUID.randomUUID() + "@placeholder.martinhousemotel.local";
-
-        String phoneNumber = request.phoneNumber() != null && !request.phoneNumber().isBlank()
-                ? request.phoneNumber()
-                : BACKLOG_PLACEHOLDER_PHONE;
-
-        String emailHash = piiCipher.hash(email);
-
-        return guestRepository.findByEmailHash(emailHash).orElseGet(() -> {
-            LocalDateTime createdAt = LocalDateTime.now();
-
-            return guestRepository.save(new Guest(0, new EncryptedString(request.firstName()), new EncryptedString(request.lastName()),
-                    new EncryptedString(email), emailHash, new EncryptedString(phoneNumber), piiCipher.hash(phoneNumber), false,
-                    false, null, null, null, false, false, null, Rate.RateType.NIGHTLY, false, Guest.GuestType.INDIVIDUAL,
-                    "", createdAt, createdAt));
-        });
     }
 
     @Transactional

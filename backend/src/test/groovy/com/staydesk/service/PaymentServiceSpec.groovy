@@ -418,7 +418,7 @@ class PaymentServiceSpec extends Specification {
         folioPaymentRepository.findByFolioId(1) >> []
 
         expect:
-        // No real payment of either kind (e.g. a backlogCheckIn folio, or one settled entirely
+        // No real payment of either kind (e.g. a folio settled outside the app, or one settled entirely
         // record-only) means nothing for the app to capture - not "assume the worst and prompt".
         !paymentService.requiresManualCapture(folio)
     }

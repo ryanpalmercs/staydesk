@@ -99,7 +99,7 @@ public class PaymentService {
 
     /**
      * Retroactively captures a card on file for a CHECKED_IN reservation that never got one at
-     * check-in (e.g. a backlog-imported guest) - reuses the same incidentals-hold-to-credential
+     * check-in (e.g. a guest entered from paper) - reuses the same incidentals-hold-to-credential
      * flow check-in already does, just triggered later instead of only at check-in time.
      */
     public void addCardOnFile(Folio folio, int reservationId, String paymentMethodId, String customerEmail) {

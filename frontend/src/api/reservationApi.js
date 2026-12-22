@@ -109,14 +109,6 @@ export function recordPaperStay(payload) {
     return api.post('/admin/reservations/paper-stay', payload)
 }
 
-export function backlogCheckIn(payload) {
-    return api.post('/admin/reservations/backlog-check-in', payload)
-}
-
-export function syncBacklogFolios() {
-    return api.post('/admin/reservations/sync-folios')
-}
-
 export function createMultiRoomReservation(payload) {
     return api.post('/reservations/multi', payload)
 }

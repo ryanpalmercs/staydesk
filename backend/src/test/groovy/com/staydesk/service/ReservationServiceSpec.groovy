@@ -22,11 +22,9 @@ import com.staydesk.model.Reservation
 import com.staydesk.model.ReusablePaymentCredential
 import com.staydesk.model.Room
 import com.staydesk.model.RoomType
-import com.staydesk.model.request.BacklogCheckInRequest
 import com.staydesk.model.request.CreateMultiRoomReservationRequest
 import com.staydesk.provider.ProviderFactory
 import com.staydesk.repository.*
-import com.staydesk.security.PiiCipher
 import com.staydesk.reservation.StayCharges
 import com.staydesk.reservation.pricing.CurrentRulesStayPricing
 import com.staydesk.reservation.pricing.StayPricing
@@ -66,7 +64,6 @@ class ReservationServiceSpec extends Specification {
     ProviderFactory providerFactory = Mock()
     PosDeviceRepository posDeviceRepository = Mock()
     PaymentCredentialService paymentCredentialService = Mock()
-    PiiCipher piiCipher = Mock()
     ReusablePaymentCredentialRepository reusablePaymentCredentialRepository = Mock()
     HousekeepingService housekeepingService = Mock()
 
@@ -97,7 +94,7 @@ class ReservationServiceSpec extends Specification {
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
-            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, piiCipher, managerApprovalService, clock)
+            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, managerApprovalService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -170,11 +167,6 @@ class ReservationServiceSpec extends Specification {
                 status, null, null, rateType, 1, channel, false, LocalDateTime.now(), LocalDateTime.now(), "123456", null)
     }
 
-    private static BacklogCheckInRequest backlogRequest(String email = null, String phoneNumber = null) {
-        new BacklogCheckInRequest(5, "James", "Reece", email, phoneNumber,
-                LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 28), null, null)
-    }
-
     private static Guest legacyPricedGuest(BigDecimal legacyAmount = BigDecimal.valueOf(50), Rate.RateType legacyRateType = Rate.RateType.NIGHTLY) {
         new Guest(7, new EncryptedString("James"), new EncryptedString("Reece"), new EncryptedString("james@example.com"),
                 "hash", new EncryptedString("5551234567"), "hash", false, false, null, null, null, false,
@@ -223,174 +215,6 @@ class ReservationServiceSpec extends Specification {
         new Reservation(r.id(), r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(), r.checkOutDate(), r.status(),
                 r.checkedInAt(), r.checkedOutAt(), r.rateType(), guestCount, r.channel(), r.legalHold(), r.createdAt(), r.updatedAt(),
                 r.confirmationCode(), r.specialRequests())
-    }
-
-    def "backlogCheckIn creates a placeholder guest, then a CHECKED_IN reservation and its folio, with no payment activity"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def savedGuest = new Guest(9, new EncryptedString("James"), new EncryptedString("Reece"),
-                new EncryptedString("backlog@placeholder"), "hashed-placeholder-email", new EncryptedString("0000000000"),
-                "hashed-placeholder-phone", false, false, null, null, null, false, false, null, Rate.RateType.NIGHTLY, false,
-                Guest.GuestType.INDIVIDUAL, "", LocalDateTime.now(), LocalDateTime.now())
-        def savedFolio = new Folio(20, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, LocalDateTime.now(), LocalDateTime.now())
-        def savedReservation = new Reservation(11, 20, 9, 5, 2, LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 28),
-                Reservation.ReservationStatus.CHECKED_IN, LocalDate.of(2026, 8, 21).atTime(15, 0), null,
-                Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, LocalDateTime.now(), LocalDateTime.now(), "123456", null)
-
-        roomRepository.findById(5) >> Optional.of(room)
-        piiCipher.hash(_) >> "hashed-placeholder-email"
-        guestRepository.findByEmailHash("hashed-placeholder-email") >> Optional.empty()
-        reservationRepository.existsByConfirmationCode(_) >> false
-        reservationRepository.findOverlapping(5, _, _) >> []
-
-        when:
-        def result = reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        1 * guestRepository.save({ Guest g ->
-            g.firstName().value() == "James" && g.lastName().value() == "Reece" &&
-                    g.phoneNumber().value() == "0000000000" && !g.smsConsent()
-        }) >> savedGuest
-        1 * folioRepository.save({ Folio f ->
-            f.status() == Folio.FolioStatus.OPEN && f.total().compareTo(BigDecimal.ZERO) == 0
-        }) >> savedFolio
-        1 * reservationRepository.save({ Reservation r ->
-            r.folioId() == 20 && r.guestId() == 9 && r.roomId() == 5 && r.roomTypeId() == 2 &&
-                    r.status() == Reservation.ReservationStatus.CHECKED_IN && r.checkedInAt() != null &&
-                    r.checkedOutAt() == null && r.rateType() == Rate.RateType.NIGHTLY && r.guestCount() == 1 &&
-                    r.channel() == Reservation.Channel.WALK_IN
-        }) >> savedReservation
-        0 * paymentService._
-        result.status() == Reservation.ReservationStatus.CHECKED_IN
-    }
-
-    def "backlogCheckIn reuses an existing guest found by email hash instead of creating a new one"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def existingGuest = new Guest(3, new EncryptedString("James"), new EncryptedString("Reece"),
-                new EncryptedString("james@example.com"), "hashed-real-email", new EncryptedString("5551234567"),
-                "hashed-real-phone", true, false, null, null, null, false, false, null, Rate.RateType.NIGHTLY, false,
-                Guest.GuestType.INDIVIDUAL, "", LocalDateTime.now(), LocalDateTime.now())
-
-        roomRepository.findById(5) >> Optional.of(room)
-        piiCipher.hash("james@example.com") >> "hashed-real-email"
-        guestRepository.findByEmailHash("hashed-real-email") >> Optional.of(existingGuest)
-        reservationRepository.existsByConfirmationCode(_) >> false
-        reservationRepository.findOverlapping(5, _, _) >> []
-        reservationRepository.save(_) >> { Reservation r -> r }
-        folioRepository.save(_) >> { Folio f -> f }
-
-        when:
-        def result = reservationService.backlogCheckIn(backlogRequest("James@Example.com"))
-
-        then:
-        0 * guestRepository.save(_)
-        result.guestId() == 3
-    }
-
-    def "backlogCheckIn throws RoomNotFoundException when the room doesn't exist"() {
-        given:
-        roomRepository.findById(5) >> Optional.empty()
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomNotFoundException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws RoomUnavailableException when the room is in MAINTENANCE"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.MAINTENANCE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        roomRepository.findById(5) >> Optional.of(room)
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomUnavailableException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws RoomUnavailableException when the room has an overlapping reservation for those dates"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def conflicting = new Reservation(9, 99, 3, 5, 2, LocalDate.of(2026, 8, 20), LocalDate.of(2026, 8, 25),
-                Reservation.ReservationStatus.CHECKED_IN, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN,
-                false, LocalDateTime.now(), LocalDateTime.now(), "111222", null)
-        roomRepository.findById(5) >> Optional.of(room)
-        reservationRepository.findOverlapping(5, LocalDate.of(2026, 8, 28), LocalDate.of(2026, 8, 21)) >> [conflicting]
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomUnavailableException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws InvalidReservationException when checkOutDate is not after checkInDate"() {
-        given:
-        def request = new BacklogCheckInRequest(5, "James", "Reece", null, null,
-                LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 21), null, null)
-
-        when:
-        reservationService.backlogCheckIn(request)
-
-        then:
-        thrown(InvalidReservationException)
-        0 * roomRepository.findById(_)
-    }
-
-    def "syncBacklogFolios reprices each CHECKED_IN reservation's open folio and reports it"() {
-        given:
-        def checkedIn = reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN)
-        def confirmed = new Reservation(2, 10, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false,
-                LocalDateTime.now(), LocalDateTime.now(), "654321", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
-        reservationRepository.findAll() >> [checkedIn, confirmed]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        1 * stayCharges.repriceIfActive(checkedIn) >> Optional.of(folio)
-        0 * stayCharges.repriceIfActive(confirmed)
-        0 * paymentService._
-        result.syncedCount() == 1
-        result.confirmationCodes() == ["123456"]
-    }
-
-    def "syncBacklogFolios doesn't report a reservation whose folio couldn't be repriced"() {
-        given:
-        def res = reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN)
-        reservationRepository.findAll() >> [res]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        1 * stayCharges.repriceIfActive(res) >> Optional.empty()
-        result.syncedCount() == 0
-        result.confirmationCodes() == []
-    }
-
-    def "syncBacklogFolios ignores reservations that aren't CHECKED_IN"() {
-        given:
-        reservationRepository.findAll() >> [reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE)]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        0 * folioRepository.getFolioByReservationId(_)
-        0 * folioService.postCharge(*_)
-        result.syncedCount() == 0
     }
 
     def "updateReservation takes only the stay's facts from the request and reprices with the tier derived from the nights"() {
