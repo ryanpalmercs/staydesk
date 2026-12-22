@@ -29,6 +29,8 @@ import com.staydesk.model.dto.CheckInEstimateResponse;
 import com.staydesk.model.dto.CheckInResult;
 import com.staydesk.model.dto.ExtendStayResult;
 import com.staydesk.model.dto.ReservationEstimateResponse;
+import com.staydesk.model.dto.ShortenStayResult;
+import com.staydesk.model.ManagerApprovalRecord;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.dto.SyncFoliosResult;
 import com.staydesk.model.request.BacklogCheckInRequest;
@@ -84,6 +86,7 @@ public class ReservationService {
     private final ReusablePaymentCredentialRepository reusablePaymentCredentialRepository;
     private final HousekeepingService housekeepingService;
     private final PropertySettingsService propertySettingsService;
+    private final ManagerApprovalService managerApprovalService;
     private final Clock clock;
 
     private static final String BACKLOG_PLACEHOLDER_PHONE = "0000000000";
@@ -102,7 +105,7 @@ public class ReservationService {
                               PaymentCredentialService paymentCredentialService, PiiCipher piiCipher,
                               ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
                               HousekeepingService housekeepingService, PropertySettingsService propertySettingsService,
-                              Clock clock) {
+                              ManagerApprovalService managerApprovalService, Clock clock) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
@@ -123,6 +126,7 @@ public class ReservationService {
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
         this.housekeepingService = housekeepingService;
         this.propertySettingsService = propertySettingsService;
+        this.managerApprovalService = managerApprovalService;
         this.clock = clock;
     }
 
@@ -385,8 +389,9 @@ public class ReservationService {
      * Applies an edit. Only the stay's facts are taken from {@code changes}: dates, guest count, room
      * type, guest and special requests. Status, check-in/out timestamps, channel, creation time and
      * rate tier always come from the server. A checked-in guest's check-in date and room type are
-     * locked (use Move Room to change rooms), and their stay can be lengthened but not shortened
-     * (leaving early goes through checkout). A stay that's over can't be edited.
+     * locked (use Move Room to change rooms). A checked-in or paid stay can be lengthened here but
+     * not shortened: that needs a manager (shortenStay), or checkout for leaving early. A stay
+     * that's over can't be edited.
      */
     @Transactional
     public Reservation updateReservation(int id, Reservation changes) {
@@ -398,13 +403,21 @@ public class ReservationService {
             default -> { }
         }
 
-        // A checked-in guest's check-in date and room type are locked (Move Room changes rooms), and
-        // their stay can only be lengthened here. Leaving early goes through checkout, which keeps
-        // the unused nights as non-refundable instead of repricing them away.
+        // A checked-in guest's check-in date and room type are locked (Move Room changes rooms).
         if (existing.status() == Reservation.ReservationStatus.CHECKED_IN
                 && (!changes.checkInDate().equals(existing.checkInDate())
-                    || !Objects.equals(changes.roomTypeId(), existing.roomTypeId())
-                    || changes.checkOutDate().isBefore(existing.checkOutDate()))) {
+                    || !Objects.equals(changes.roomTypeId(), existing.roomTypeId()))) {
+            throw new InvalidReservationException();
+        }
+
+        // Shortening a stay that's checked in or already paid would quietly drop money. It goes
+        // through shortenStay, which needs a manager's PIN and refunds the difference; leaving
+        // early goes through checkout. An unpaid booking can still be shortened freely here.
+        boolean shortening = ChronoUnit.DAYS.between(changes.checkInDate(), changes.checkOutDate())
+                < ChronoUnit.DAYS.between(existing.checkInDate(), existing.checkOutDate());
+
+        if (shortening && (existing.status() == Reservation.ReservationStatus.CHECKED_IN
+                || paymentService.isRoomPaymentSettled(existing.folioId()))) {
             throw new InvalidReservationException();
         }
 
@@ -927,6 +940,54 @@ public class ReservationService {
         Folio folio = stayCharges.reprice(extended);
 
         return new ExtendStayContext(reservation, extended, folio, chargeAmount, LocalDateTime.now());
+    }
+
+    /**
+     * Corrects a stay that was booked for too long by mistake. Needs a manager's username and PIN.
+     * The stay is repriced to the new checkout date and, if the room was paid, the difference (the
+     * removed room nights plus their per-night extras) is refunded. This is the one place the
+     * no-refund policy is overridden, so every use is recorded with the approving manager.
+     */
+    @Transactional
+    public ShortenStayResult shortenStay(int id, LocalDate newCheckOutDate, UUID requesterEmployeeId, String approverUsername,
+                                         String approverPin) {
+        Reservation reservation = reservationRepository.findById(id)
+                                                       .orElseThrow(ReservationNotFoundException::new);
+
+        if (reservation.status() != Reservation.ReservationStatus.CONFIRMED
+                && reservation.status() != Reservation.ReservationStatus.CHECKED_IN) {
+            throw new InvalidReservationException();
+        }
+
+        boolean validDate = newCheckOutDate.isBefore(reservation.checkOutDate()) && newCheckOutDate.isAfter(reservation.checkInDate());
+        boolean pastForGuestInHouse = reservation.status() == Reservation.ReservationStatus.CHECKED_IN
+                && newCheckOutDate.isBefore(LocalDate.now(clock));
+
+        if (!validDate || pastForGuestInHouse) {
+            throw new InvalidReservationException();
+        }
+
+        ManagerApprovalService.ManagerApproval approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
+
+        Reservation shortened = withCheckOutDate(reservation, newCheckOutDate);
+        long removedNights = ChronoUnit.DAYS.between(newCheckOutDate, reservation.checkOutDate());
+        BigDecimal difference = quote(reservation).total().subtract(quote(shortened).total())
+                                                  .add(stayCharges.perNightExtrasPerNight(reservation).multiply(BigDecimal.valueOf(removedNights)));
+
+        Folio folio = stayCharges.reprice(shortened);
+        Reservation saved = reservationRepository.save(shortened);
+
+        BigDecimal refunded = BigDecimal.ZERO;
+
+        if (difference.signum() > 0 && paymentService.isRoomPaymentSettled(folio.id())) {
+            paymentService.refundReservationShare(folio, difference, BigDecimal.ZERO);
+            refunded = difference;
+        }
+
+        managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refunded,
+                "Checkout " + reservation.checkOutDate() + " -> " + newCheckOutDate);
+
+        return new ShortenStayResult(saved, refunded);
     }
 
     private Reservation saveExtendedReservation(ExtendStayContext ctx) {

@@ -21,12 +21,14 @@ import com.staydesk.model.Room;
 import com.staydesk.model.dto.CheckInEstimateResponse;
 import com.staydesk.model.dto.CheckInResult;
 import com.staydesk.model.dto.ExtendStayResult;
+import com.staydesk.model.dto.ShortenStayResult;
 import com.staydesk.model.dto.ReservationEstimateResponse;
 import com.staydesk.model.request.AssignRoomRequest;
 import com.staydesk.model.request.CheckInRequest;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.request.CreateReservationRequest;
 import com.staydesk.model.request.ExtendStayRequest;
+import com.staydesk.model.request.ShortenStayRequest;
 import com.staydesk.model.request.ExtendStayTerminalRequest;
 import com.staydesk.model.request.MoveRoomRequest;
 import com.staydesk.model.request.PayFullStayRequest;
@@ -40,6 +42,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -54,6 +58,7 @@ import java.net.URI;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/reservations")
@@ -285,6 +290,16 @@ public class ReservationController {
         LOGGER.info("Extending reservation {} to check out {}", id, request.checkOutDate());
 
         return ResponseEntity.ok(reservationService.extendStay(id, request.checkOutDate()));
+    }
+
+    @PostMapping("{id}/shorten")
+    public ResponseEntity<ShortenStayResult> shortenStay(@PathVariable Integer id, @Valid @RequestBody ShortenStayRequest request,
+                                                         @AuthenticationPrincipal Jwt jwt) {
+        LOGGER.info("Shortening reservation {} to check out {} with manager approval from {}", id, request.checkOutDate(),
+                request.approverUsername());
+
+        return ResponseEntity.ok(reservationService.shortenStay(id, request.checkOutDate(), UUID.fromString(jwt.getSubject()),
+                request.approverUsername(), request.approverPin()));
     }
 
     @PostMapping("{id}/extend/terminal")

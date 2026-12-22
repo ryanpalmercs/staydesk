@@ -32,6 +32,7 @@ import com.staydesk.reservation.pricing.StayPricing
 import com.staydesk.reservation.pricing.StayRequest
 import com.staydesk.exception.CannotCancelException
 import com.staydesk.model.PropertySetting
+import com.staydesk.exception.ManagerApprovalDeniedException
 import spock.lang.Specification
 import spock.lang.Subject
 import spock.lang.Unroll
@@ -41,6 +42,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.LocalDateTime
+import java.util.UUID
 
 class ReservationServiceSpec extends Specification {
 
@@ -71,6 +73,7 @@ class ReservationServiceSpec extends Specification {
     StayPricing stayPricing = new CurrentRulesStayPricing(rateRepository, rateOverrideRepository, guestRepository)
 
     PropertySettingsService propertySettingsService = Mock()
+    ManagerApprovalService managerApprovalService = Mock()
 
     /** A clock a test can move. Defaults to 2026-07-13, the checkout day of reservation()'s stay. */
     static class TestClock extends Clock {
@@ -88,7 +91,7 @@ class ReservationServiceSpec extends Specification {
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
             guestRepository, smsService, emailService, lockPasscodeService, providerFactory, posDeviceRepository, paymentCredentialService,
-            piiCipher, reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, clock)
+            piiCipher, reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, managerApprovalService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -2388,5 +2391,151 @@ class ReservationServiceSpec extends Specification {
         thrown(InvalidReservationException)
         0 * reservationRepository.save(_)
         0 * stayCharges._
+    }
+
+    // ---------- manager-approved shortening ----------
+
+    private static final UUID FRONT_DESK = UUID.fromString("00000000-0000-0000-0000-0000000000fd")
+
+    private static final ManagerApprovalService.ManagerApproval APPROVAL =
+            new ManagerApprovalService.ManagerApproval(UUID.fromString("00000000-0000-0000-0000-0000000000aa"), "manager1")
+
+    private Reservation stubShortenable(Reservation.ReservationStatus status, boolean paid, Folio folio) {
+        def res = reservation(status, Reservation.Channel.PHONE)
+        reservationRepository.findById(1) >> Optional.of(res)
+        folioRepository.findById(9) >> Optional.of(folio)
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        paymentService.isRoomPaymentSettled(9) >> paid
+        reservationRepository.save(_) >> { Reservation r -> r }
+        res
+    }
+
+    def "shortenStay with a manager's approval reprices to the new dates, refunds the removed nights and extras, and records who asked and who approved"() {
+        given: "a paid 7/10 - 7/13 booking (3 x 80) with a 25/night pet fee, shortened to 7/12"
+        def folio = openFolio()
+        stubShortenable(Reservation.ReservationStatus.CONFIRMED, true, folio)
+        perNightExtras = BigDecimal.valueOf(25)
+        clock.today = LocalDate.of(2026, 7, 1)
+
+        when:
+        def result = reservationService.shortenStay(1, LocalDate.of(2026, 7, 12), FRONT_DESK, "manager1", "1234")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
+        1 * stayCharges.reprice({ it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> folio
+        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, BigDecimal.ZERO)
+        1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, { it.compareTo(BigDecimal.valueOf(105)) == 0 }, _)
+        result.reservation().checkOutDate() == LocalDate.of(2026, 7, 12)
+        result.amountRefunded().compareTo(BigDecimal.valueOf(105)) == 0
+    }
+
+    def "shortenStay on an unpaid booking reprices and records the approval but refunds nothing"() {
+        given:
+        def folio = openFolio()
+        stubShortenable(Reservation.ReservationStatus.CONFIRMED, false, folio)
+        clock.today = LocalDate.of(2026, 7, 1)
+
+        when:
+        def result = reservationService.shortenStay(1, LocalDate.of(2026, 7, 12), FRONT_DESK, "manager1", "1234")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, _, _) >> APPROVAL
+        0 * paymentService.refundReservationShare(*_)
+        1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, BigDecimal.ZERO, _)
+        result.amountRefunded() == BigDecimal.ZERO
+    }
+
+    def "shortenStay changes nothing when the manager approval is denied"() {
+        given:
+        stubShortenable(Reservation.ReservationStatus.CHECKED_IN, true, openFolio())
+        clock.today = LocalDate.of(2026, 7, 11)
+
+        when:
+        reservationService.shortenStay(1, LocalDate.of(2026, 7, 12), FRONT_DESK, "frontdesk", "0000")
+
+        then:
+        1 * managerApprovalService.approve(FRONT_DESK, "frontdesk", "0000") >> { throw new ManagerApprovalDeniedException() }
+        thrown(ManagerApprovalDeniedException)
+        0 * stayCharges._
+        0 * reservationRepository.save(_)
+        0 * paymentService.refundReservationShare(*_)
+        0 * managerApprovalService.record(*_)
+    }
+
+    @Unroll
+    def "shortenStay refuses a checkout of #newCheckOut (stay 7/10 - 7/13, today 7/12, checked in) before asking for approval"() {
+        given:
+        stubShortenable(Reservation.ReservationStatus.CHECKED_IN, true, openFolio())
+        clock.today = LocalDate.of(2026, 7, 12)
+
+        when:
+        reservationService.shortenStay(1, newCheckOut, FRONT_DESK, "manager1", "1234")
+
+        then:
+        thrown(InvalidReservationException)
+        0 * managerApprovalService._
+
+        where:
+        newCheckOut << [LocalDate.of(2026, 7, 13), LocalDate.of(2026, 7, 14), LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 11)]
+    }
+
+    def "updateReservation won't shorten a paid booking; that needs a manager"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE))
+        paymentService.isRoomPaymentSettled(9) >> true
+
+        when:
+        reservationService.updateReservation(1, stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CONFIRMED))
+
+        then:
+        thrown(InvalidReservationException)
+        0 * reservationRepository.save(_)
+    }
+
+    def "updateReservation still shortens an unpaid booking freely"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null))
+        paymentService.isRoomPaymentSettled(9) >> false
+        roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
+        roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        reservationRepository.save(_) >> { Reservation r -> r }
+        def incoming = new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null)
+
+        when:
+        def saved = reservationService.updateReservation(1, incoming)
+
+        then:
+        saved.checkOutDate() == LocalDate.of(2026, 7, 12)
+        1 * stayCharges.repriceIfActive(_) >> Optional.empty()
+    }
+
+    def "updateReservation lets a paid booking shift its dates without losing nights"() {
+        given:
+        reservationRepository.findById(1) >> Optional.of(new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null))
+        paymentService.isRoomPaymentSettled(9) >> true
+        roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
+        roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
+        guestRepository.findById(7) >> Optional.empty()
+        reservationRepository.save(_) >> { Reservation r -> r }
+        def shifted = new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 12), LocalDate.of(2026, 7, 15),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
+                LocalDateTime.now(), LocalDateTime.now(), "123456", null)
+
+        when:
+        def saved = reservationService.updateReservation(1, shifted)
+
+        then:
+        saved.checkInDate() == LocalDate.of(2026, 7, 12)
+        saved.checkOutDate() == LocalDate.of(2026, 7, 15)
     }
 }
