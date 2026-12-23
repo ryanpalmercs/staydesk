@@ -1,4 +1,5 @@
 package com.staydesk.service
+import com.staydesk.audit.AuditService
 import com.staydesk.exception.FolioNotClosedException
 import com.staydesk.exception.IncidentChargeAlreadyDecidedException
 import com.staydesk.exception.NoReusableCredentialException
@@ -18,6 +19,8 @@ import java.time.LocalDateTime
 
 class IncidentChargeServiceSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     IncidentChargeRequestRepository incidentChargeRequestRepository = Mock()
     ReusablePaymentCredentialRepository reusablePaymentCredentialRepository = Mock()
     FolioRepository folioRepository = Mock()
@@ -26,7 +29,7 @@ class IncidentChargeServiceSpec extends Specification {
     ReservationService reservationService = Mock()
 
     IncidentChargeService service = new IncidentChargeService(incidentChargeRequestRepository,
-            reusablePaymentCredentialRepository, folioRepository, paymentService, folioService, reservationService)
+            reusablePaymentCredentialRepository, folioRepository, paymentService, folioService, reservationService, auditService)
 
     def staffId = UUID.randomUUID()
 

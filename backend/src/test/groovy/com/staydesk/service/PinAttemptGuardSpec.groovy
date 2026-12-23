@@ -1,5 +1,7 @@
 package com.staydesk.service
 
+import com.staydesk.audit.AuditAction
+import com.staydesk.audit.AuditService
 import com.staydesk.repository.PinAttemptRepository
 import spock.lang.Specification
 
@@ -9,10 +11,12 @@ import java.time.ZoneOffset
 
 class PinAttemptGuardSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     static final Instant NOW = Instant.parse("2026-12-31T18:00:00Z")
 
     PinAttemptRepository pinAttemptRepository = Mock()
-    PinAttemptGuard guard = new PinAttemptGuard(pinAttemptRepository, Clock.fixed(NOW, ZoneOffset.UTC))
+    PinAttemptGuard guard = new PinAttemptGuard(pinAttemptRepository, Clock.fixed(NOW, ZoneOffset.UTC), auditService)
 
     def "failures are counted per username, ignoring case and spaces, in a 15-minute window"() {
         when:
@@ -47,5 +51,27 @@ class PinAttemptGuardSpec extends Specification {
         expect:
         guard.isLocked("MANAGER1")
         !guard.isLocked("someone-else")
+    }
+
+    def "a lockout is recorded in the audit trail"() {
+        given:
+        pinAttemptRepository.recordFailure(*_) >> 5
+
+        when:
+        guard.recordFailure("Manager1")
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.PIN_LOCKED_OUT && it.entityId() == "manager1" })
+    }
+
+    def "a failure short of the limit isn't recorded"() {
+        given:
+        pinAttemptRepository.recordFailure(*_) >> 4
+
+        when:
+        guard.recordFailure("manager1")
+
+        then:
+        0 * auditService.record(_)
     }
 }

@@ -8,6 +8,13 @@ test('a walk-in books tonight and is checked in to a room', async ({ page }) => 
     const card = reservationCard(page, guest)
     await expect(card.getByText('Checked In')).toBeVisible()
     await expect(card.getByText(`Room ${roomNumber}`)).toBeVisible()
+
+    // The audit trail recorded both steps, under the signed-in user.
+    await card.getByRole('button', { name: 'History', exact: true }).click()
+    const history = page.getByRole('dialog')
+    await expect(history.getByText('Booked', { exact: true })).toBeVisible()
+    await expect(history.getByText(/^Checked in/)).toBeVisible()
+    await expect(history.getByText(/^by Smoke Tests/).first()).toBeVisible()
 })
 
 test('a checked-in guest is moved to another room', async ({ page }) => {

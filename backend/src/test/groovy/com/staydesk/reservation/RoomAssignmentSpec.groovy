@@ -1,5 +1,7 @@
 package com.staydesk.reservation
 
+import com.staydesk.audit.AuditAction
+import com.staydesk.audit.AuditService
 import com.staydesk.exception.InvalidReservationException
 import com.staydesk.exception.NoRoomAvailableException
 import com.staydesk.exception.ReservationNotFoundException
@@ -25,6 +27,8 @@ import java.time.ZoneId
 
 class RoomAssignmentSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     static final ZoneId MOTEL = ZoneId.of("America/Chicago")
     static final LocalDate JUL_10 = LocalDate.of(2026, 7, 10)
     static final LocalDate JUL_13 = LocalDate.of(2026, 7, 13)
@@ -40,7 +44,7 @@ class RoomAssignmentSpec extends Specification {
     Clock clock = Clock.fixed(LocalDate.of(2026, 7, 11).atTime(12, 0).atZone(MOTEL).toInstant(), MOTEL)
 
     RoomAssignment roomAssignment = new RoomAssignment(reservationRepository, roomRepository, lockPasscodeService, guestRepository,
-            smsService, emailService, clock)
+            smsService, emailService, clock, auditService)
 
     private static Reservation reservation(Reservation.ReservationStatus status, Integer roomId = 3,
                                            LocalDate checkIn = JUL_10, LocalDate checkOut = JUL_13) {
@@ -231,5 +235,38 @@ class RoomAssignmentSpec extends Specification {
 
         then:
         thrown(RoomNotFoundException)
+    }
+
+    // ---------- audit trail (#507) ----------
+
+    def "moving a checked-in guest is recorded with the room they left and the room they went to"() {
+        given:
+        def res = reservation(Reservation.ReservationStatus.CHECKED_IN)
+        def target = room()
+        reservationRepository.findById(1) >>> [Optional.of(res), Optional.of(res)]
+        roomRepository.findById(5) >> Optional.of(target)
+        roomRepository.findAvailableOfType(*_) >> [target]
+        lockPasscodeService.issuePasscode(*_) >> noLock()
+
+        when:
+        roomAssignment.assign(1, 5)
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.MOVED_ROOM && it.details() == [toRoomId: 5, fromRoomId: res.roomId()] })
+    }
+
+    def "giving a booked guest their first room is recorded as an assignment"() {
+        given:
+        def res = reservation(Reservation.ReservationStatus.CONFIRMED, null)
+        def target = room()
+        reservationRepository.findById(1) >>> [Optional.of(res), Optional.of(res)]
+        roomRepository.findById(5) >> Optional.of(target)
+        roomRepository.findAvailableOfType(*_) >> [target]
+
+        when:
+        roomAssignment.assign(1, 5)
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.ROOM_ASSIGNED && it.details() == [toRoomId: 5] })
     }
 }

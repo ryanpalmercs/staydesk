@@ -1,5 +1,6 @@
 package com.staydesk.service
 
+import com.staydesk.audit.AuditService
 import com.staydesk.exception.ExtraNotFoundException
 import com.staydesk.exception.FolioClosedException
 import com.staydesk.exception.FolioNotFoundException
@@ -20,6 +21,8 @@ import java.time.LocalDateTime
 
 class FolioServiceSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     FolioRepository folioRepository = Mock()
     FolioItemRepository folioItemRepository = Mock()
     ExtraRepository extraRepository = Mock()
@@ -27,7 +30,7 @@ class FolioServiceSpec extends Specification {
     PropertySettingsService propertySettingsService = Mock()
 
     FolioService service = new FolioService(folioRepository, folioItemRepository, extraRepository,
-            reservationRepository, propertySettingsService)
+            reservationRepository, propertySettingsService, auditService)
 
     private static Folio openFolio() {
         new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, LocalDateTime.now(), LocalDateTime.now())

@@ -1,5 +1,8 @@
 package com.staydesk.service;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.repository.PinAttemptRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,10 +36,12 @@ public class PinAttemptGuard {
 
     private final PinAttemptRepository pinAttemptRepository;
     private final Clock clock;
+    private final AuditService auditService;
 
-    public PinAttemptGuard(PinAttemptRepository pinAttemptRepository, Clock clock) {
+    public PinAttemptGuard(PinAttemptRepository pinAttemptRepository, Clock clock, AuditService auditService) {
         this.pinAttemptRepository = pinAttemptRepository;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     private static String key(String username) {
@@ -59,6 +64,8 @@ public class PinAttemptGuard {
             pinAttemptRepository.lockUntil(key(username), now.plus(LOCKOUT));
             LOGGER.warn("Locked out username '{}' for {} minutes after {} failed PIN attempts", key(username), LOCKOUT.toMinutes(),
                     failures);
+            auditService.record(AuditEvent.of(AuditAction.PIN_LOCKED_OUT, "USERNAME", key(username))
+                                          .withDetail("failedAttempts", failures).withDetail("minutes", LOCKOUT.toMinutes()));
         }
     }
 

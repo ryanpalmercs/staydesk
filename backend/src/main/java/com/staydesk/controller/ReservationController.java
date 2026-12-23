@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.audit.AuditEntry;
+import com.staydesk.audit.AuditService;
 import com.staydesk.reservation.ReservationLifecycle;
 import com.staydesk.reservation.RoomAssignment;
 import com.staydesk.exception.AlreadyCheckedOutException;
@@ -66,13 +68,15 @@ public class ReservationController {
     private final ReservationService reservationService;
     private final ReservationLifecycle reservationLifecycle;
     private final RoomAssignment roomAssignment;
+    private final AuditService auditService;
 
     public ReservationController(ReservationRepository reservationRepository, ReservationService reservationService,
-                                 ReservationLifecycle reservationLifecycle, RoomAssignment roomAssignment) {
+                                 ReservationLifecycle reservationLifecycle, RoomAssignment roomAssignment, AuditService auditService) {
         this.reservationRepository = reservationRepository;
         this.reservationService = reservationService;
         this.reservationLifecycle = reservationLifecycle;
         this.roomAssignment = roomAssignment;
+        this.auditService = auditService;
     }
 
     @GetMapping
@@ -84,6 +88,14 @@ public class ReservationController {
     @GetMapping("/unsettled")
     public List<Reservation> getUnsettledWalkIns() {
         return reservationRepository.findUnsettledWalkIn();
+    }
+
+    /** Who did what to this reservation and its folio, oldest first (#507). */
+    @GetMapping("{id}/history")
+    public ResponseEntity<List<AuditEntry>> getHistory(@PathVariable Integer id) {
+        return reservationRepository.findById(id)
+                                    .map(r -> ResponseEntity.ok(auditService.historyForReservation(r.id(), r.folioId())))
+                                    .orElse(ResponseEntity.notFound().build());
     }
 
     @GetMapping("{id}")
