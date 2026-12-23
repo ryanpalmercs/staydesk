@@ -10,6 +10,10 @@ import java.nio.charset.StandardCharsets
 
 class ElavonCpiClientSpec extends Specification {
 
+    // Test servers bind to 127.0.0.1 and are called at 127.0.0.1, not localhost (#520). On macOS a
+    // wildcard bind can succeed on a port another process holds on 127.0.0.1 (Docker Desktop's port
+    // forwarding does), and requests to localhost then reach that process instead.
+
     ElavonCpiAuthService authService = Mock()
     HttpServer server
 
@@ -41,7 +45,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         '''
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/devices/device-1/message") { exchange ->
             def bytes = responseBody.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -52,7 +56,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         expect:
         client.healthCheck("device-1")
@@ -64,9 +68,9 @@ class ElavonCpiClientSpec extends Specification {
 
         // Bind and immediately release a port so nothing is listening on it -
         // simulates a genuinely offline terminal/gateway (connection refused).
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
 
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         expect:
         !client.healthCheck("device-1")
@@ -90,7 +94,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         '''
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/devices/device-1/message") { exchange ->
             def bytes = responseBody.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -101,7 +105,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         expect:
         !client.healthCheck("device-1")
@@ -126,7 +130,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         '''
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/gateways/message") { exchange ->
             def bytes = responseBody.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -137,7 +141,7 @@ class ElavonCpiClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
         def request = new CpiTransaction("10234583", "SALE", "150", null, null,
                 new CpiSafetyFields(new CpiToken("stored-token-1")),
                 null, null, "M206")
