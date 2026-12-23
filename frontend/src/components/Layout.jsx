@@ -17,9 +17,11 @@ export default function Layout() {
     const adminOnly = role === 'ADMIN'
     const showRooms = ['ADMIN', 'MANAGER', 'FRONT_DESK'].includes(role)
     const showDashboard = ['ADMIN', 'MANAGER', 'FRONT_DESK', 'HOUSEKEEPING'].includes(role)
+    // Housekeeping staff's dashboard is the housekeeping board; with it off they have no dashboard (#528).
+    const showDashboardLink = showDashboard && (role !== 'HOUSEKEEPING' || flags.housekeepingEnabled)
     const showReservations = ['ADMIN', 'MANAGER', 'FRONT_DESK'].includes(role)
     const showIncidentCharges = ['ADMIN', 'MANAGER'].includes(role)
-    const showHousekeeping = ['ADMIN', 'MANAGER'].includes(role)
+    const showHousekeeping = flags.housekeepingEnabled && ['ADMIN', 'MANAGER'].includes(role)
     const showInventory = flags.inventoryEnabled && ['ADMIN', 'MANAGER', 'HOUSEKEEPING'].includes(role)
     const showTimesheet = !adminOnly
 
@@ -51,10 +53,12 @@ export default function Layout() {
                 <nav className="sidebar-nav">
                     {showDashboard && (
                         <>
+                        {showDashboardLink && (
                         <NavLink to={role === 'HOUSEKEEPING' ? '/housekeeping' : '/'} end className={({ isActive }) => isActive ? 'active' : ''} onClick={closeDrawer}>
                             <LayoutDashboard size={18} />
                             <span>Dashboard</span>
                         </NavLink>
+                        )}
                         <NavLink to="/calendar" className={({ isActive }) => isActive ? 'active' : ''} onClick={closeDrawer}>
                             <Calendar size={18} />
                             <span>Calendar</span>
