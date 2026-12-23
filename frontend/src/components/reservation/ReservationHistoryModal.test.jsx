@@ -52,6 +52,11 @@ describe('describeDetails', () => {
             .toBe('part paid · paper price $300.00 (system $320.00)')
     })
 
+    it('says how a payment toward the stay was made', () => {
+        expect(describeDetails(entry({ action: 'CHARGED', details: { for: 'payment toward stay', method: 'paid outside the system' } })))
+            .toBe('payment toward stay · paid outside the system')
+    })
+
     it('marks a late cancellation and a failed incident charge', () => {
         expect(describeDetails(entry({ details: { forfeitedFirstNight: true } }))).toBe('first night kept (inside the cancellation window)')
         expect(describeDetails(entry({ details: { charged: false } }))).toBe('the charge failed')
