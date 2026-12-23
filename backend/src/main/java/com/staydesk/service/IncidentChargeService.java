@@ -1,5 +1,8 @@
 package com.staydesk.service;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.exception.FolioNotClosedException;
 import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.IncidentChargeAlreadyDecidedException;
@@ -34,17 +37,19 @@ public class IncidentChargeService {
     private final PaymentService paymentService;
     private final FolioService folioService;
     private final ReservationService reservationService;
+    private final AuditService auditService;
 
     public IncidentChargeService(IncidentChargeRequestRepository incidentChargeRequestRepository,
                                  ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
                                  FolioRepository folioRepository, PaymentService paymentService,
-                                 FolioService folioService, ReservationService reservationService) {
+                                 FolioService folioService, ReservationService reservationService, AuditService auditService) {
         this.incidentChargeRequestRepository = incidentChargeRequestRepository;
         this.reusablePaymentCredentialRepository = reusablePaymentCredentialRepository;
         this.folioRepository = folioRepository;
         this.paymentService = paymentService;
         this.folioService = folioService;
         this.reservationService = reservationService;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -63,8 +68,13 @@ public class IncidentChargeService {
                 .findFirst()
                 .orElseThrow(NoReusableCredentialException::new);
 
-        return incidentChargeRequestRepository.save(new IncidentChargeRequest(0, folioId, credential.id(), amount, reason,
+        IncidentChargeRequest saved = incidentChargeRequestRepository.save(new IncidentChargeRequest(0, folioId, credential.id(), amount, reason,
                 IncidentChargeStatus.PENDING, requestedBy, now, null, null, null, null, null, now, now));
+
+        auditService.record(AuditEvent.folio(AuditAction.INCIDENT_CHARGE_REQUESTED, folioId)
+                                      .withAmount(amount).withDetail("incidentChargeRequestId", saved.id()));
+
+        return saved;
     }
 
     @Transactional
@@ -87,6 +97,9 @@ public class IncidentChargeService {
             String customerEmail = reservationService.resolveGuestEmailForFolio(folio.id());
             FolioPayment payment = paymentService.chargeStoredCredential(folio, credential, request.amount(), description, customerEmail);
             folioService.postIncidentCharge(folio, description, request.amount());
+            auditService.record(AuditEvent.folio(AuditAction.INCIDENT_CHARGE_APPROVED, folio.id())
+                                          .withAmount(request.amount())
+                                          .withDetail("incidentChargeRequestId", request.id()).withDetail("charged", true));
 
             return incidentChargeRequestRepository.save(new IncidentChargeRequest(request.id(), request.folioId(),
                     request.reusablePaymentCredentialId(), request.amount(), request.reason(), IncidentChargeStatus.CHARGED,
@@ -94,6 +107,8 @@ public class IncidentChargeService {
                     payment.id(), request.failureReason(), request.createdAt(), now));
         } catch (RuntimeException e) {
             LOGGER.error("Failed to charge incident request {} for folio {}", requestId, request.folioId(), e);
+            auditService.record(AuditEvent.folio(AuditAction.INCIDENT_CHARGE_APPROVED, request.folioId())
+                                          .withDetail("incidentChargeRequestId", request.id()).withDetail("charged", false));
 
             return incidentChargeRequestRepository.save(new IncidentChargeRequest(request.id(), request.folioId(),
                     request.reusablePaymentCredentialId(), request.amount(), request.reason(), IncidentChargeStatus.FAILED,
@@ -112,6 +127,9 @@ public class IncidentChargeService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+
+        auditService.record(AuditEvent.folio(AuditAction.INCIDENT_CHARGE_REJECTED, request.folioId())
+                                      .withAmount(request.amount()).withDetail("incidentChargeRequestId", request.id()));
 
         return incidentChargeRequestRepository.save(new IncidentChargeRequest(request.id(), request.folioId(),
                 request.reusablePaymentCredentialId(), request.amount(), request.reason(), IncidentChargeStatus.REJECTED,

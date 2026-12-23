@@ -1,0 +1,26 @@
+package com.staydesk.audit;
+
+/** What happened, in an audit event. */
+public enum AuditAction {
+    BOOKED,
+    EDITED,
+    CHECKED_IN,
+    CHECKED_OUT,
+    CANCELLED,
+    NO_SHOW,
+    ROOM_ASSIGNED,
+    MOVED_ROOM,
+    EXTENDED,
+    SHORTENED,
+    CHARGED,
+    REFUNDED,
+    PAPER_STAY_ENTERED,
+    EXTRA_ADDED,
+    INCIDENT_CHARGE_REQUESTED,
+    INCIDENT_CHARGE_APPROVED,
+    INCIDENT_CHARGE_REJECTED,
+    LEGAL_HOLD_SET,
+    LEGAL_HOLD_CLEARED,
+    DELETED,
+    PIN_LOCKED_OUT
+}

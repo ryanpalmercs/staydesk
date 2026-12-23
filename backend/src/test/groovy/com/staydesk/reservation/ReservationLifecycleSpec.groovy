@@ -1,5 +1,8 @@
 package com.staydesk.reservation
 
+import com.staydesk.audit.AuditAction
+import com.staydesk.model.ManagerApprovalRecord
+import com.staydesk.audit.AuditService
 import com.staydesk.exception.CardPresentRecordOnlyDisabledException
 import com.staydesk.exception.DateConflictException
 import com.staydesk.exception.InvalidReservationException
@@ -55,6 +58,8 @@ import java.util.UUID
 
 class ReservationLifecycleSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     ReservationRepository reservationRepository = Mock()
     RoomRepository roomRepository = Mock()
     RoomTypeRepository roomTypeRepository = Mock()
@@ -103,7 +108,7 @@ class ReservationLifecycleSpec extends Specification {
     ReservationLifecycle reservationLifecycle = new ReservationLifecycle(reservationRepository, roomRepository,
             roomTypeRepository, roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService,
             guestRepository, smsService, emailService, lockPasscodeService, paymentSourceResolver, paymentCredentialService,
-            reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, managerApprovalService, clock)
+            reusablePaymentCredentialRepository, housekeepingService, propertySettingsService, managerApprovalService, clock, auditService)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -1309,5 +1314,38 @@ class ReservationLifecycleSpec extends Specification {
         0 * reservationRepository.updateReservationStatusToCheckedIn(*_)
         0 * stayCharges._
         0 * paymentService.createIncidentalHold(*_)
+    }
+
+    // ---------- audit trail (#507) ----------
+
+    def "a cancellation is recorded with what was refunded and whether the first night was forfeited"() {
+        given:
+        def res = stubCancellable(true, openFolio())
+        clock.today = LocalDate.of(2026, 7, 1)
+        stayCharges.removeStay(res) >> folioTotalling(0)
+        paymentService.refundOverpayment(_) >> 240.00
+
+        when:
+        reservationLifecycle.cancelReservation(1)
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.CANCELLED && it.reservationId() == 1 && it.amount() == 240.00 &&
+                it.details() == [forfeitedFirstNight: false] })
+    }
+
+    def "a shortening is recorded with the refund and a link to the manager's approval"() {
+        given:
+        stubShortenable(Reservation.ReservationStatus.CONFIRMED, true, openFolio(315.00))
+        clock.today = LocalDate.of(2026, 7, 1)
+        managerApprovalService.approve(*_) >> APPROVAL
+        onReprice = { Reservation r -> folioTotalling(210.00) }
+        managerApprovalService.record(*_) >> new ManagerApprovalRecord(4, "SHORTEN_STAY", 1, 9, FRONT_DESK, UUID.randomUUID(), 105.00,
+                null, LocalDateTime.now())
+
+        when:
+        reservationLifecycle.shortenStay(1, LocalDate.of(2026, 7, 12), FRONT_DESK, "manager1", "1234")
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.SHORTENED && it.amount() == 105.00 && it.managerApprovalId() == 4 })
     }
 }

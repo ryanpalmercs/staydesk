@@ -1,5 +1,8 @@
 package com.staydesk.service;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.exception.ExtraNotFoundException;
 import com.staydesk.exception.FolioClosedException;
 import com.staydesk.exception.FolioNotFoundException;
@@ -32,10 +35,12 @@ public class FolioService {
     private final ExtraRepository extraRepository;
     private final ReservationRepository reservationRepository;
     private final PropertySettingsService propertySettingsService;
+    private final AuditService auditService;
 
     public FolioService(FolioRepository folioRepository, FolioItemRepository folioItemRepository,
                         ExtraRepository extraRepository, ReservationRepository reservationRepository,
-                        PropertySettingsService propertySettingsService) {
+                        PropertySettingsService propertySettingsService, AuditService auditService) {
+        this.auditService = auditService;
         this.folioRepository = folioRepository;
         this.folioItemRepository = folioItemRepository;
         this.extraRepository = extraRepository;
@@ -126,9 +131,15 @@ public class FolioService {
                 folio = postCharge(folio, description, amount, extra.id(), quantity);
             }
 
+            auditService.record(AuditEvent.folio(AuditAction.EXTRA_ADDED, folio.id())
+                                          .withAmount(amount.multiply(BigDecimal.valueOf(nights)))
+                                          .withDetail("extraId", extra.id()).withDetail("quantity", quantity).withDetail("nights", nights));
             return folio;
         }
 
+        auditService.record(AuditEvent.folio(AuditAction.EXTRA_ADDED, folio.id())
+                                      .withAmount(amount)
+                                      .withDetail("extraId", extra.id()).withDetail("quantity", quantity));
         return postCharge(folio, description, amount, extra.id(), quantity);
     }
 

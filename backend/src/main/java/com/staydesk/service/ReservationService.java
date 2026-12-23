@@ -1,5 +1,8 @@
 package com.staydesk.service;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.exception.ApprovalRequiredException;
 import com.staydesk.exception.DateConflictException;
 import com.staydesk.exception.FolioNotFoundException;
@@ -71,6 +74,7 @@ public class ReservationService {
     private final PaymentSourceResolver paymentSourceResolver;
     private final ManagerApprovalService managerApprovalService;
     private final Clock clock;
+    private final AuditService auditService;
 
     private static final int STANDARD_CHECK_IN_HOUR = 15;
 
@@ -80,7 +84,8 @@ public class ReservationService {
                               PaymentService paymentService, FolioService folioService, GuestRepository guestRepository,
                               SmsService smsService, EmailService emailService, ProviderFactory providerFactory,
                               PaymentSourceResolver paymentSourceResolver,
-                              ManagerApprovalService managerApprovalService, Clock clock) {
+                              ManagerApprovalService managerApprovalService, Clock clock,
+                              AuditService auditService) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
@@ -97,6 +102,7 @@ public class ReservationService {
         this.paymentSourceResolver = paymentSourceResolver;
         this.managerApprovalService = managerApprovalService;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     private StayQuote quote(Reservation reservation) {
@@ -194,10 +200,16 @@ public class ReservationService {
         boolean chargeableChannel = savedReservation.channel().equals(Reservation.Channel.PHONE)
                 || savedReservation.channel().equals(Reservation.Channel.ONLINE);
 
-        if (chargeableChannel && chargeRoomNow) {
+        boolean chargedNow = chargeableChannel && chargeRoomNow;
+
+        if (chargedNow) {
             paymentService.chargeFullStay(updatedFolio, updatedFolio.total(), providerFactory.getPaymentProviderName(), roomPaymentMethodId,
                     resolveGuestEmail(savedReservation.guestId()), billingAddress);
         }
+
+        auditService.record(AuditEvent.reservation(AuditAction.BOOKED, savedReservation)
+                                      .withAmount(chargedNow ? updatedFolio.total() : null)
+                                      .withDetail("channel", savedReservation.channel().name()));
 
         if (savedReservation.guestId() != null && savedReservation.channel() != Reservation.Channel.WALK_IN) {
             guestRepository.findById(savedReservation.guestId()).ifPresent(guest -> {
@@ -250,6 +262,10 @@ public class ReservationService {
                        .filter(Guest::smsConsent)
                        .filter(g -> channel != Reservation.Channel.WALK_IN)
                        .ifPresent(guest -> smsService.sendConfirmation(guest, savedReservations.get(0)));
+
+        savedReservations.forEach(r -> auditService.record(AuditEvent.reservation(AuditAction.BOOKED, r)
+                                                                   .withDetail("channel", r.channel().name())
+                                                                   .withDetail("multiRoomBooking", true)));
 
         return savedReservations;
     }
@@ -305,6 +321,7 @@ public class ReservationService {
         }
 
         paymentService.chargeFullStay(folio, due, providerName, paymentToken, resolveGuestEmail(reservations.getFirst().guestId()));
+        auditService.record(AuditEvent.folio(AuditAction.CHARGED, folioId).withAmount(due).withDetail("for", "settle stay"));
 
         return folio;
     }
@@ -445,13 +462,16 @@ public class ReservationService {
                     + "The difference is refunded.");
         }
 
+        Integer approvalId = null;
+
         if (needsManager) {
             ManagerApprovalService.ManagerApproval approval = managerApprovalService.approve(requesterEmployeeId, approverUsername,
                     approverPin);
 
-            managerApprovalService.record(approval, requesterEmployeeId,
+            ManagerApprovalRecord approvalRecord = managerApprovalService.record(approval, requesterEmployeeId,
                     shorteningNeedsManager ? ManagerApprovalRecord.SHORTEN_STAY : ManagerApprovalRecord.LOWER_STAY_TOTAL,
                     id, existing.folioId(), refund, describeEdit(existing, saved));
+            approvalId = approvalRecord == null ? null : approvalRecord.id();
 
             // Last, because money sent back to the card can't be undone: if anything above had
             // failed, the whole edit rolls back and no refund is sent.
@@ -459,6 +479,11 @@ public class ReservationService {
                 paymentService.refund(folio, refund);
             }
         }
+
+        auditService.record(AuditEvent.reservation(AuditAction.EDITED, saved)
+                                      .withAmount(refund.signum() > 0 ? refund : null)
+                                      .withApproval(approvalId)
+                                      .withDetail("changes", describeEdit(existing, saved)));
 
         return saved;
     }
@@ -484,8 +509,10 @@ public class ReservationService {
 
     @Transactional
     public void deleteReservation(int id) {
-        reservationRepository.findById(id)
-                             .orElseThrow(ReservationNotFoundException::new);
+        Reservation reservation = reservationRepository.findById(id)
+                                                       .orElseThrow(ReservationNotFoundException::new);
+
+        auditService.record(AuditEvent.reservation(AuditAction.DELETED, reservation));
 
         reservationRepository.deleteById(id);
     }
@@ -525,6 +552,7 @@ public class ReservationService {
         }
 
         paymentService.chargeFullStay(folio, due, resolved.providerName(), resolved.token(), resolveGuestEmail(reservation.guestId()));
+        auditService.record(AuditEvent.reservation(AuditAction.CHARGED, reservation).withAmount(due).withDetail("for", "pay full stay now"));
 
         return reservation;
     }
@@ -602,6 +630,12 @@ public class ReservationService {
             paymentService.recordPaymentOutsideSystem(folio, saved.id(), paidOnPaper);
         }
 
+        auditService.record(AuditEvent.reservation(AuditAction.PAPER_STAY_ENTERED, saved)
+                                      .withAmount(paidOnPaper)
+                                      .withDetail("stayTotal", folio.total())
+                                      .withDetail("systemPrice", quote.total())
+                                      .withDetail("payment", request.payment().name()));
+
         return saved;
     }
 
@@ -609,14 +643,18 @@ public class ReservationService {
     public Reservation setLegalHold(int id) {
         reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
         reservationRepository.setLegalHold(id);
-        return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
+        Reservation held = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
+        auditService.record(AuditEvent.reservation(AuditAction.LEGAL_HOLD_SET, held));
+        return held;
     }
 
     @Transactional
     public Reservation clearLegalHold(int id) {
         reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
         reservationRepository.clearLegalHold(id);
-        return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
+        Reservation released = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
+        auditService.record(AuditEvent.reservation(AuditAction.LEGAL_HOLD_CLEARED, released));
+        return released;
     }
 
     private record ReservationDraftResult(Reservation reservation, Folio folio, BigDecimal estimatedStayAmount) {

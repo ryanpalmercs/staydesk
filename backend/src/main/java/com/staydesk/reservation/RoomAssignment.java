@@ -1,5 +1,8 @@
 package com.staydesk.reservation;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.exception.InvalidReservationException;
 import com.staydesk.exception.NoRoomAvailableException;
 import com.staydesk.exception.ReservationNotFoundException;
@@ -41,10 +44,11 @@ public class RoomAssignment {
     private final SmsService smsService;
     private final EmailService emailService;
     private final Clock clock;
+    private final AuditService auditService;
 
     public RoomAssignment(ReservationRepository reservationRepository, RoomRepository roomRepository,
                           LockPasscodeService lockPasscodeService, GuestRepository guestRepository, SmsService smsService,
-                          EmailService emailService, Clock clock) {
+                          EmailService emailService, Clock clock, AuditService auditService) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.lockPasscodeService = lockPasscodeService;
@@ -52,6 +56,7 @@ public class RoomAssignment {
         this.smsService = smsService;
         this.emailService = emailService;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     /**
@@ -101,6 +106,10 @@ public class RoomAssignment {
         reservationRepository.moveRoom(reservationId, room.id(), room.roomTypeId());
 
         Reservation assigned = reservationRepository.findById(reservationId).orElseThrow(ReservationNotFoundException::new);
+
+        AuditEvent event = AuditEvent.reservation(reservation.roomId() == null ? AuditAction.ROOM_ASSIGNED : AuditAction.MOVED_ROOM, assigned)
+                                     .withDetail("toRoomId", room.id());
+        auditService.record(reservation.roomId() == null ? event : event.withDetail("fromRoomId", reservation.roomId()));
 
         if (checkedIn) {
             issueDoorCode(assigned, room);

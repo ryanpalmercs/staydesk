@@ -1,5 +1,7 @@
 package com.staydesk.service
 
+import com.staydesk.audit.AuditAction
+import com.staydesk.audit.AuditService
 import com.staydesk.model.request.PaperStayRequest
 import com.staydesk.exception.CardPresentRecordOnlyDisabledException
 import com.staydesk.exception.DateConflictException
@@ -48,6 +50,8 @@ import java.util.UUID
 
 class ReservationServiceSpec extends Specification {
 
+    AuditService auditService = Mock()
+
     ReservationRepository reservationRepository = Mock()
     RoomRepository roomRepository = Mock()
     RoomTypeRepository roomTypeRepository = Mock()
@@ -94,7 +98,7 @@ class ReservationServiceSpec extends Specification {
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
-            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, managerApprovalService, clock)
+            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, managerApprovalService, clock, auditService)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
@@ -1428,5 +1432,18 @@ class ReservationServiceSpec extends Specification {
         def e = thrown(NoRoomAvailableException)
         e.message.contains("maintenance")
         0 * reservationRepository.save(_)
+    }
+
+    def "entering a paper stay is recorded with what was paid and both prices"() {
+        given:
+        stubPaperStay()
+        stayCharges.setStayTotal(*_) >> totalling(300.00)
+
+        when:
+        reservationService.recordPaperStay(paperStay(300.00, PaperStayRequest.Payment.PARTIAL, 120.00))
+
+        then:
+        1 * auditService.record({ it.action() == AuditAction.PAPER_STAY_ENTERED && it.amount() == 120.00 &&
+                it.details().stayTotal == 300.00 && it.details().systemPrice == 320.00 && it.details().payment == "PARTIAL" })
     }
 }

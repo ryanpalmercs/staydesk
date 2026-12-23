@@ -1,5 +1,8 @@
 package com.staydesk.reservation;
 
+import com.staydesk.audit.AuditAction;
+import com.staydesk.audit.AuditEvent;
+import com.staydesk.audit.AuditService;
 import com.staydesk.exception.AlreadyCheckedInException;
 import com.staydesk.exception.AlreadyCheckedOutException;
 import com.staydesk.exception.CannotCancelException;
@@ -81,6 +84,7 @@ public class ReservationLifecycle {
     private final PropertySettingsService propertySettingsService;
     private final ManagerApprovalService managerApprovalService;
     private final Clock clock;
+    private final AuditService auditService;
 
     public ReservationLifecycle(ReservationRepository reservationRepository, RoomRepository roomRepository,
                                 RoomTypeRepository roomTypeRepository, RoomTypeAvailabilityRepository roomTypeAvailabilityRepository,
@@ -90,7 +94,8 @@ public class ReservationLifecycle {
                                 PaymentSourceResolver paymentSourceResolver, PaymentCredentialService paymentCredentialService,
                                 ReusablePaymentCredentialRepository reusablePaymentCredentialRepository,
                                 HousekeepingService housekeepingService, PropertySettingsService propertySettingsService,
-                                ManagerApprovalService managerApprovalService, Clock clock) {
+                                ManagerApprovalService managerApprovalService, Clock clock,
+                                AuditService auditService) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
@@ -110,6 +115,7 @@ public class ReservationLifecycle {
         this.propertySettingsService = propertySettingsService;
         this.managerApprovalService = managerApprovalService;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     static final String CANCELLATION_WINDOW_SETTING = "cancellation_window_days";
@@ -168,6 +174,10 @@ public class ReservationLifecycle {
                 resolveGuestEmail(reservation.guestId()));
 
         Reservation checkedIn = reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
+
+        auditService.record(AuditEvent.reservation(AuditAction.CHECKED_IN, checkedIn)
+                                      .withAmount(roomCharge != null && due.signum() > 0 ? due : null)
+                                      .withDetail("roomId", room.id()));
 
         LockPasscodeService.PasscodeResult passcodeResult = lockPasscodeService.issuePasscode(checkedIn, room);
 
@@ -234,6 +244,9 @@ public class ReservationLifecycle {
             paymentService.closeRecordOnlyHolds(closedFolio);
             paymentCredentialService.scheduleExpiry(folio.id(), now.plusDays(30));
         }
+
+        auditService.record(AuditEvent.reservation(AuditAction.CHECKED_OUT, reservation)
+                                      .withDetail("leftEarly", nightsUsed < bookedNights));
 
         return reservationRepository.findById(id).orElseThrow(ReservationNotFoundException::new);
     }
@@ -362,7 +375,7 @@ public class ReservationLifecycle {
         // Whatever the guest has now paid beyond the shorter stay goes back to them.
         BigDecimal refund = paymentService.overpayment(folio);
 
-        managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refund,
+        ManagerApprovalRecord approvalRecord = managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refund,
                 "Checkout " + reservation.checkOutDate() + " -> " + newCheckOutDate);
 
         // Last, because money sent back to the card can't be undone: if anything above had
@@ -370,6 +383,11 @@ public class ReservationLifecycle {
         if (refund.signum() > 0) {
             paymentService.refund(folio, refund);
         }
+
+        auditService.record(AuditEvent.reservation(AuditAction.SHORTENED, saved)
+                                      .withAmount(refund)
+                                      .withApproval(approvalRecord == null ? null : approvalRecord.id())
+                                      .withDetail("checkOutDate", reservation.checkOutDate() + " -> " + newCheckOutDate));
 
         return new ShortenStayResult(saved, refund);
     }
@@ -411,6 +429,10 @@ public class ReservationLifecycle {
 
         Reservation saved = saveExtendedReservation(ctx);
 
+        auditService.record(AuditEvent.reservation(AuditAction.EXTENDED, saved)
+                                      .withAmount(ctx.chargeAmount())
+                                      .withDetail("checkOutDate", ctx.reservation().checkOutDate() + " -> " + newCheckOutDate));
+
         return new ExtendStayResult(saved, ctx.chargeAmount());
     }
 
@@ -435,20 +457,23 @@ public class ReservationLifecycle {
         }
 
         // A reservation with no folio (bad data) still gets its status changed.
-        folioRepository.findById(reservation.folioId()).ifPresent(folio -> {
-            if (insideCancellationWindow(reservation)) {
-                applyFirstNightForfeit(reservation, folio);
-            } else {
-                boolean paid = paymentService.hasPaid(folio.id());
-                Folio remaining = stayCharges.removeStay(reservation);
-
-                if (paid) {
-                    paymentService.refundOverpayment(remaining);
-                }
-
-                closeIfLastActive(reservation, remaining, paid);
+        boolean lateCancellation = insideCancellationWindow(reservation);
+        BigDecimal refunded = folioRepository.findById(reservation.folioId()).map(folio -> {
+            if (lateCancellation) {
+                return applyFirstNightForfeit(reservation, folio);
             }
-        });
+
+            boolean paid = paymentService.hasPaid(folio.id());
+            Folio remaining = stayCharges.removeStay(reservation);
+            BigDecimal back = paid ? paymentService.refundOverpayment(remaining) : null;
+
+            closeIfLastActive(reservation, remaining, paid);
+            return back;
+        }).orElse(null);
+
+        auditService.record(AuditEvent.reservation(AuditAction.CANCELLED, reservation)
+                                      .withAmount(refunded)
+                                      .withDetail("forfeitedFirstNight", lateCancellation));
 
         return saveWithStatus(reservation, Reservation.ReservationStatus.CANCELLED);
     }
@@ -462,7 +487,11 @@ public class ReservationLifecycle {
             throw new InvalidReservationException();
         }
 
-        folioRepository.findById(reservation.folioId()).ifPresent(folio -> applyFirstNightForfeit(reservation, folio));
+        BigDecimal refunded = folioRepository.findById(reservation.folioId())
+                                             .map(folio -> applyFirstNightForfeit(reservation, folio))
+                                             .orElse(null);
+
+        auditService.record(AuditEvent.reservation(AuditAction.NO_SHOW, reservation).withAmount(refunded));
 
         return saveWithStatus(reservation, Reservation.ReservationStatus.NO_SHOW);
     }
@@ -470,21 +499,24 @@ public class ReservationLifecycle {
     /**
      * The late-cancellation and no-show outcome. If anything was paid, the first night stays on the
      * folio and whatever was paid beyond what's left is refunded. If nothing was collected, the
-     * nights come off and nothing is charged (the motel's current choice; see #501).
+     * nights come off and nothing is charged (the motel's current choice; see #501). Returns what
+     * was refunded, if anything.
      */
-    private void applyFirstNightForfeit(Reservation reservation, Folio folio) {
+    private BigDecimal applyFirstNightForfeit(Reservation reservation, Folio folio) {
         boolean paid = paymentService.hasPaid(folio.id());
         Folio remaining;
+        BigDecimal refunded = null;
 
         if (paid) {
             // The first night stays on the folio; anything paid beyond what's left is refunded.
             remaining = stayCharges.forfeitFirstNight(reservation);
-            paymentService.refundOverpayment(remaining);
+            refunded = paymentService.refundOverpayment(remaining);
         } else {
             remaining = stayCharges.removeStay(reservation);
         }
 
         closeIfLastActive(reservation, remaining, paid);
+        return refunded;
     }
 
     /**
