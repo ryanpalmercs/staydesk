@@ -1,5 +1,6 @@
 package com.staydesk.controller;
 
+import com.staydesk.model.dto.ExtrasQuote;
 import com.staydesk.exception.ExtraNotFoundException;
 import com.staydesk.exception.FolioClosedException;
 import com.staydesk.exception.FolioNotFoundException;
@@ -93,6 +94,16 @@ public class FolioController {
                                     .flatMap(folioRepository::findById)
                                     .map(ResponseEntity::ok)
                                     .orElse(ResponseEntity.notFound().build());
+    }
+
+    /** What adding these extras would cost, before they're added (#525). */
+    @PostMapping("{id}/extras-quote")
+    public ResponseEntity<ExtrasQuote> quoteExtras(@PathVariable Integer id, @RequestBody List<FolioService.ExtraSelection> selections) {
+        try {
+            return ResponseEntity.ok(folioService.quoteExtras(id, selections));
+        } catch (FolioNotFoundException | ExtraNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        }
     }
 
     @PostMapping("{id}/items")

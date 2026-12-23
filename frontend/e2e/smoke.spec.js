@@ -17,6 +17,38 @@ test('a walk-in books tonight and is checked in to a room', async ({ page }) => 
     await expect(history.getByText(/^by Smoke Tests/).first()).toBeVisible()
 })
 
+test('an extra added to a checked-in guest is owed until it\'s collected', async ({ page }) => {
+    const guest = uniqueGuest()
+    await bookAndCheckInWalkIn(page, guest)
+    const card = reservationCard(page, guest)
+    await expect(card.getByText('Payment needed')).toBeHidden()
+
+    // Add Extras right from the list (#525): tick an extra and see the running total.
+    await card.getByRole('button', { name: 'Add Extras', exact: true }).click()
+    const extras = page.getByRole('dialog')
+    await extras.getByRole('checkbox', { name: /Pet Fee/ }).check()
+    await expect(extras.getByLabel('Running total').getByText(/Pet Fee · 1 night × \$25\.00/)).toBeVisible()
+    const addButton = extras.getByRole('button', { name: /^Add \$\d+\.\d{2} to Stay$/ })
+    const total = (await addButton.textContent()).match(/\$(\d+\.\d{2})/)[1]
+    await addButton.click()
+    await expect(extras.getByText(/^Added Pet Fee/)).toBeVisible()
+    await extras.getByRole('button', { name: 'Done', exact: true }).click()
+
+    // The stay now owes exactly that total (tax included), and Collect Payment takes it.
+    await expect(card.getByText('Payment needed')).toBeVisible()
+    await card.getByRole('button', { name: 'Collect Payment', exact: true }).click()
+    const pay = page.getByRole('dialog')
+    await expect(pay.getByLabel(/Amount to pay now/)).toHaveValue(total)
+    await pay.getByRole('button', { name: 'Paid Outside the System', exact: true }).click()
+    await pay.getByRole('button', { name: `Record $${total} Paid`, exact: true }).click()
+    await pay.getByRole('button', { name: 'Done', exact: true }).click()
+    await expect(card.getByText('Payment needed')).toBeHidden()
+
+    // Free the room for the tests after this one.
+    await card.getByRole('button', { name: 'Check Out', exact: true }).click()
+    await expect(card.getByText('Checked Out')).toBeVisible()
+})
+
 test('a checked-in guest is moved to another room', async ({ page }) => {
     const guest = uniqueGuest()
     const fromRoom = await bookAndCheckInWalkIn(page, guest)

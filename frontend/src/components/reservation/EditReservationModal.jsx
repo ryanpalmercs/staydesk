@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import { updateReservation } from "../../api/reservationApi"
 import { getRoom } from "../../api/roomApi"
-import { addFolioItem, getFolioByReservationId } from "../../api/folioApi"
+import { getFolioByReservationId } from "../../api/folioApi"
+import { addExtraToFolio } from "../AddExtrasModal"
 import { formatGuestName } from "../../utils/guestName"
 import Modal from "../Modal"
 import MoveRoomModal from "../MoveRoomModal"
@@ -55,14 +56,8 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
     const isDirty = JSON.stringify(form) !== JSON.stringify(initial)
     const estimate = useStayEstimate({ checkInDate: form.checkInDate, checkOutDate: form.checkOutDate, guestCount, guestId: form.guestId })
 
-    async function addExtraNow(extra, quantity) {
-        if (!folioId) return null
-        try {
-            await addFolioItem(folioId, extra.id, quantity)
-            return 'Added.'
-        } catch (err) {
-            return err.response?.status === 409 ? 'Folio is closed.' : 'Failed to add item.'
-        }
+    function addExtraNow(extra, quantity) {
+        return addExtraToFolio(folioId, extra, quantity)
     }
 
     async function handleSubmit(e) {

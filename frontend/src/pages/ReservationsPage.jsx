@@ -18,6 +18,7 @@ import ExtendStayModal from "../components/ExtendStayModal"
 import AssignRoomModal from "../components/AssignRoomModal"
 import MoveRoomModal from "../components/MoveRoomModal"
 import CollectPaymentModal from "../components/CollectPaymentModal"
+import AddExtrasModal from "../components/AddExtrasModal"
 import { StickyNote } from "lucide-react"
 import { isExtendBlocked, EXTEND_BLOCKED_MESSAGE } from "../utils/reservationAvailability"
 import { getActivityVersion } from "../api/activityApi"
@@ -50,6 +51,7 @@ function ReservationsPage() {
     const [cancelTarget, setCancelTarget] = useState(null)
     const [owingIds, setOwingIds] = useState(new Set())
     const [collectTarget, setCollectTarget] = useState(null)
+    const [extrasTarget, setExtrasTarget] = useState(null)
     const [extendTarget, setExtendTarget] = useState(null)
     const [assignRoomTarget, setAssignRoomTarget] = useState(null)
     const [moveRoomTarget, setMoveRoomTarget] = useState(null)
@@ -348,6 +350,9 @@ function ReservationsPage() {
                                         </button>
                                     )}
                                     {res.status === 'CHECKED_IN' && (
+                                        <button onClick={() => setExtrasTarget(res)} className="text-sm font-medium text-muted hover:text-green">Add Extras</button>
+                                    )}
+                                    {res.status === 'CHECKED_IN' && (
                                         <button onClick={() => setMoveRoomTarget(res)} className="text-sm font-medium text-muted hover:text-green">Move Room</button>
                                     )}
                                     {res.status === 'CHECKED_IN' && canViewDoorCode && (
@@ -410,6 +415,14 @@ function ReservationsPage() {
                     reservationId={assignRoomTarget.id}
                     onSaved={() => { setAssignRoomTarget(null); fetchReservations() }}
                     onClose={() => setAssignRoomTarget(null)}
+                />
+            )}
+
+            {extrasTarget != null && (
+                <AddExtrasModal
+                    reservation={extrasTarget}
+                    guestName={guestMap[extrasTarget.guestId] ? formatGuestName(guestMap[extrasTarget.guestId]) : null}
+                    onClose={added => { setExtrasTarget(null); if (added) fetchReservations() }}
                 />
             )}
 

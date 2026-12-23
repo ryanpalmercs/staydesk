@@ -16,6 +16,11 @@ export function getFolioItems(folioId) {
     return api.get(`/folios/${folioId}/items`)
 }
 
+// What adding these extras ([{ extraId, quantity }]) would cost, priced as they'd be posted (#525).
+export function quoteExtras(folioId, selections) {
+    return api.post(`/folios/${folioId}/extras-quote`, selections)
+}
+
 export function addFolioItem(folioId, extraId, quantity) {
     return api.post(`/folios/${folioId}/items`, { extraId, quantity })
 }
