@@ -106,6 +106,7 @@ Write down anything that looks wrong, even if it's small: what you did, what you
 ## 5. A phone booking for later
 
 - [ ] Book *Phone TEST* from 3 days out to 5 days out. Choose **Pay Later (at Check-In)**. It shows **Confirmed**.
+- [ ] It shows a **Collect Payment** button but no **Payment needed** badge, since it's paying at check-in.
 - [ ] If it was booked by room type, use **Assign Room** to give it a room. Then assign a room of a **different** type and confirm the card now shows that type.
 - [ ] **Edit**: add one night and one adult, then **Save**. The new dates and price show. No manager was asked for (nothing's been paid yet).
 - [ ] **Cancel** → **Yes, Cancel**. The card shows **Cancelled**.
@@ -146,7 +147,7 @@ Use *Walk TEST*, who has paid.
 - [ ] **Check Out** *Walk TEST*. The folio opens straight away.
 - [ ] The room charge and the extension each appear **once**. Nothing is charged twice.
 - [ ] The total matches what the guest paid. Nothing shows as owing.
-- [ ] Add an extra from **Add an extra...** on an open folio (check in another TEST guest if you need one). It appears on the folio and in the total.
+- [ ] On a checked-in TEST guest, click **Edit** → **Add Extras**, pick one from **Select an extra...** and click **Add**. It says **Added.** and the extra shows on the folio at checkout.
 - [ ] Check in a guest for 3 nights, then check them out after 1. The checkout date changes to today and the unused nights show as **non-refundable unused nights**.
 
 <div style="page-break-inside: avoid; margin-bottom: 24px;">
@@ -168,8 +169,7 @@ Go to **Enter a Paper Stay** (`/paper-stay`). Enter three guests who "checked in
 - [ ] **Paper TEST Three**, **Not paid yet**. The full price shows as owing.
 - [ ] Each stay's folio shows a **paper price adjustment** line when the paper price differed from the system price.
 - [ ] Try entering a paper stay in a room that's already taken for those dates. It's refused.
-
-**Known gap, not a failure:** there's no way yet to collect the balance owed on Paper TEST Two or Three in the app. The page mentions a Settle Stay screen that hasn't been built (#355). Record what you see.
+- [ ] **Paper TEST One** has no **Payment needed** badge and no **Collect Payment** button. **Paper TEST Two** and **Three** show both.
 
 <div style="page-break-inside: avoid; margin-bottom: 24px;">
 <p><strong>Notes:</strong></p>
@@ -181,11 +181,33 @@ Go to **Enter a Paper Stay** (`/paper-stay`). Enter three guests who "checked in
 
 <div style="page-break-inside: avoid; break-inside: avoid;">
 
-## 9. History
+## 9. Collecting what a guest owes
+
+Use the paper stays from section 8.
+
+- [ ] On **Paper TEST Two**, click **Collect Payment**. It shows a stay total of $250.00, $100.00 paid so far, and **$150.00 owed**. The amount starts at $150.00.
+- [ ] Change the amount to **$500** and pick any way to pay. It's refused: **That's more than the $150.00 owed.**
+- [ ] Change the amount to **$50**, choose **Paid Outside the System**, then **Record $50.00 Paid**. It says **$100.00 is still owed.** The badge is still there.
+- [ ] **Collect Payment** again. Choose **Card** and pay the remaining $100.00 with the test card. It says **Nothing more is owed on this stay.** The badge and the button are gone.
+- [ ] On **Paper TEST Three**, **Collect Payment** doesn't offer **Card on File** (there isn't one). Pay the full amount with **Paid Outside the System**. The badge and the button are gone.
+- [ ] Check in another TEST guest with the test card, then add an extra (**Edit** → **Add Extras**). The guest now shows **Payment needed**. **Collect Payment** offers **Card on File**; charge the extra to it and the badge goes away.
+
+*Paid Outside the System is for cash, or a card run on the standalone terminal. Nothing is charged; the app just records it.*
+
+<div style="page-break-inside: avoid; margin-bottom: 24px;">
+<p><strong>Notes:</strong></p>
+<div style="border-bottom: 1px solid #94a3b8; height: 30px;"></div>
+<div style="border-bottom: 1px solid #94a3b8; height: 30px;"></div>
+</div>
+
+</div>
+<div style="page-break-inside: avoid; break-inside: avoid;">
+
+## 10. History
 
 - [ ] Open **History** on *Walk TEST*. It lists, in order: booked, checked in, moved rooms, stay extended, edited (with **approved by** and the manager's name), checked out.
 - [ ] Each entry shows **who** did it. Steps done while signed in show that person's name, not "Not signed in."
-- [ ] **History** on a paper stay shows **Entered from paper**.
+- [ ] **History** on a paper stay shows **Entered from paper**, then each payment from section 9: **Charged** with the amount, and how it was paid (for example *paid outside the system*).
 - [ ] **History** on *Phone TEST* shows booked, edited, room assigned, and cancelled.
 
 <div style="page-break-inside: avoid; margin-bottom: 24px;">
@@ -198,11 +220,11 @@ Go to **Enter a Paper Stay** (`/paper-stay`). Enter three guests who "checked in
 
 <div style="page-break-inside: avoid; break-inside: avoid;">
 
-## 10. Reports
+## 11. Reports
 
 - [ ] Run each report for a range that **ends today**. Today's activity is included: the end date counts.
 - [ ] By-room numbers match the nights actually stayed. A 2-night stay counts as 2 nights, not more.
-- [ ] Revenue for the range matches the TEST payments you made.
+- [ ] Revenue for the range matches the TEST payments you made, including the ones paid outside the system.
 
 <div style="page-break-inside: avoid; margin-bottom: 24px;">
 <p><strong>Notes:</strong></p>
@@ -214,7 +236,7 @@ Go to **Enter a Paper Stay** (`/paper-stay`). Enter three guests who "checked in
 
 <div style="page-break-inside: avoid; break-inside: avoid;">
 
-## 11. Wrap up
+## 12. Wrap up
 
 - [ ] Optional: check out any TEST guests still checked in, so the rooms are free for the next round of testing.
 - [ ] Tell Ryan everything you wrote down, including anything that worked but felt confusing.
