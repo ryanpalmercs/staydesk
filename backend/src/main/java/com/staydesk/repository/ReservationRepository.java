@@ -79,13 +79,13 @@ public interface ReservationRepository extends ListCrudRepository<Reservation, I
 
     List<Reservation> findByFolioId(Integer folioId);
 
-    // Booked walk-ins whose folio still has a balance: its total is more than what's been paid
-    // toward it (room payments, plus extension and extra charges; not incident charges). Must
-    // agree with PaymentService.amountPaid.
+    // Booked or checked-in reservations whose folio still has a balance: its total is more than
+    // what's been paid toward it (room payments, plus extension and extra charges; not incident
+    // charges). Must agree with PaymentService.amountPaid.
     @Query("""
             SELECT r.* FROM reservations r
             JOIN folios f ON f.id = r.folio_id
-            WHERE r.channel = 'WALK_IN' AND r.status = 'CONFIRMED'
+            WHERE r.status IN ('CONFIRMED', 'CHECKED_IN')
             AND f.total > COALESCE((
                 SELECT SUM(fp.captured_amount) FROM folio_payments fp
                 WHERE fp.folio_id = r.folio_id
@@ -95,7 +95,7 @@ public interface ReservationRepository extends ListCrudRepository<Reservation, I
                            AND NOT EXISTS (SELECT 1 FROM incident_charge_requests icr WHERE icr.folio_payment_id = fp.id)))
             ), 0)
             """)
-    List<Reservation> findUnsettledWalkIn();
+    List<Reservation> findOwing();
 
     @Query("SELECT EXISTS(SELECT 1 FROM reservations WHERE folio_id = :folioId AND id != :excludingReservationId AND status IN ('CONFIRMED', 'CHECKED_IN'))")
     boolean existsOtherActiveByFolioId(@Param("folioId") int folioId,

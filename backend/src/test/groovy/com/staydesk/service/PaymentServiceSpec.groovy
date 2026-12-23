@@ -483,6 +483,22 @@ class PaymentServiceSpec extends Specification {
         thrown(com.staydesk.exception.NoReusableCredentialException)
     }
 
+    def "hasUsableCardOnFile is true only for an active real card, not the record-only stand-in or an expired one"() {
+        given:
+        def expired = new ReusablePaymentCredential(2, 2, 10, "authorizenet", "cust-1", "profile-1", "4242",
+                false, null, LocalDateTime.now().minusDays(1), LocalDateTime.now(), LocalDateTime.now())
+        reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(1) >> [activeCredential("authorizenet")]
+        reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(2) >> [activeCredential("elavon_cpi_manual")]
+        reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(3) >> [expired]
+        reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(4) >> []
+
+        expect:
+        paymentService.hasUsableCardOnFile(1)
+        !paymentService.hasUsableCardOnFile(2)
+        !paymentService.hasUsableCardOnFile(3)
+        !paymentService.hasUsableCardOnFile(4)
+    }
+
     def "chargeExtraTerminal charges the given POS device"() {
         given:
         def folio = new Folio(1, Folio.FolioStatus.OPEN, BigDecimal.valueOf(325), null, LocalDateTime.now(), LocalDateTime.now())

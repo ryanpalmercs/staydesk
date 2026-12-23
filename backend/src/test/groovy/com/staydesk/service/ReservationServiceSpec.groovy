@@ -2,6 +2,7 @@ package com.staydesk.service
 
 import com.staydesk.audit.AuditAction
 import com.staydesk.audit.AuditService
+import com.staydesk.model.dto.StayBalance
 import com.staydesk.model.request.PaperStayRequest
 import com.staydesk.exception.CardPresentRecordOnlyDisabledException
 import com.staydesk.exception.DateConflictException
@@ -741,108 +742,156 @@ class ReservationServiceSpec extends Specification {
         0 * reservationRepository.save(_)
     }
 
-    def "settleWalkInStay charges the combined stay total for every reservation on the folio, via the online provider"() {
-        given:
-        def now = LocalDateTime.now()
-        def res1 = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        def res2 = new Reservation(2, 9, 7, 4, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123457", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(480), null, now, now)   // both stays' nights
-        def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), now, now)
+    // ---------- collecting what a stay owes (#355) ----------
 
+    /** Reservation 1 on folio 9 (total 240), stubbed for collectPayment. */
+    private Folio stubOwing(Reservation.ReservationStatus status = Reservation.ReservationStatus.CHECKED_IN, BigDecimal total = 240.00) {
+        def now = LocalDateTime.now()
+        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
+                status, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false, now, now, "123456", null)
+        def folio = new Folio(9, Folio.FolioStatus.OPEN, total, null, now, now)
+        reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.findById(9) >> Optional.of(folio)
-        reservationRepository.findByFolioId(9) >> [res1, res2]
-        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
-        folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         guestRepository.findById(7) >> Optional.empty()
-
-        when:
-        def result = reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
-
-        then:
-        // 3 nights x 80 per reservation, across 2 reservations on the shared folio
-        1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(480)) == 0 }, _, "token-1", null)
-        result.id() == 9
+        folio
     }
 
-    def "settleWalkInStayTerminal resolves the paired device's token and charges the combined stay total via the card-present provider"() {
+    def "collectPayment charges the whole balance by card when no amount is given"() {
         given:
-        def now = LocalDateTime.now()
-        def res1 = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        def res2 = new Reservation(2, 9, 7, 4, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123457", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(480), null, now, now)   // both stays' nights
-        def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), now, now)
-        def device = new PosDevice(6, "dev-token-1", "Front Desk", null, now, now, now)
-
-        posDeviceRepository.findById(6) >> Optional.of(device)
-        folioRepository.findById(9) >> Optional.of(folio)
-        reservationRepository.findByFolioId(9) >> [res1, res2]
-        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
-        folioService.estimateWithTax(_) >> { BigDecimal base -> base }
-        guestRepository.findById(7) >> Optional.empty()
-
-        when:
-        def result = reservationService.settleWalkInStay(9, new PaymentSource.Terminal(6))
-
-        then:
-        1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(480)) == 0 }, _, "dev-token-1", null)
-        result.id() == 9
-    }
-
-    // How a stay is priced (tiers, cumulative rounding, regular guests, overrides) is covered in
-    // CurrentRulesStayPricingSpec. Settling charges what's on the folio, whatever priced it.
-
-    def "settleWalkInStay charges what's on the folio, such as a paper-stay price, not a fresh price"() {
-        given: "the rules would price this 2-night stay at 160, but the folio carries the 150 the guest was charged"
-        def now = LocalDateTime.now()
-        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 150.00, null, now, now))
-        reservationRepository.findByFolioId(9) >> [res]
-        guestRepository.findById(7) >> Optional.empty()
-
-        when:
-        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
-
-        then:
-        1 * paymentService.chargeFullStay({ it.id() == 9 }, 150.00, _, "token-1", null)
-    }
-
-    def "settleWalkInStay charges only what's still owed after a partial payment"() {
-        given:
-        def now = LocalDateTime.now()
-        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 4),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 240.00, null, now, now))
-        reservationRepository.findByFolioId(9) >> [res]
-        guestRepository.findById(7) >> Optional.empty()
+        stubOwing()
         paid = 100.00
 
         when:
-        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Card("token-1")), null)
 
         then:
         1 * paymentService.chargeFullStay({ it.id() == 9 }, 140.00, _, "token-1", null)
     }
 
-    def "settleWalkInStay refuses a stay with nothing left to pay"() {
-        given:
-        def now = LocalDateTime.now()
-        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 160.00, null, now, now))
-        reservationRepository.findByFolioId(9) >> [res]
-        paid = 160.00
+    def "collectPayment charges what's on the folio, such as a paper-stay price, without repricing the stay"() {
+        given: "the folio carries the 150 the guest was charged on paper"
+        stubOwing(Reservation.ReservationStatus.CHECKED_IN, 150.00)
 
         when:
-        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Card("token-1")), null)
+
+        then:
+        1 * paymentService.chargeFullStay({ it.id() == 9 }, 150.00, _, "token-1", null)
+        0 * stayCharges.reprice(_)
+    }
+
+    def "collectPayment takes part of the balance when an amount is given"() {
+        given:
+        stubOwing()
+
+        when:
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Card("token-1")), 50.00)
+
+        then:
+        1 * paymentService.chargeFullStay({ it.id() == 9 }, 50.00, _, "token-1", null)
+    }
+
+    def "collectPayment records money paid outside the system without charging anything"() {
+        given:
+        def folio = stubOwing()
+        paid = 100.00
+
+        when:
+        reservationService.collectPayment(1, Optional.empty(), null)
+
+        then:
+        1 * paymentService.recordPaymentOutsideSystem(folio, 1, 140.00)
+        0 * paymentService.chargeFullStay(*_)
+        0 * paymentService.chargeExtraToCardOnFile(*_)
+    }
+
+    def "collectPayment charges the card on file"() {
+        given:
+        def folio = stubOwing()
+
+        when:
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.CardOnFile()), 80.00)
+
+        then:
+        1 * paymentService.chargeExtraToCardOnFile(folio, 80.00, "Payment toward stay", null)
+        0 * paymentService.chargeFullStay(*_)
+    }
+
+    def "collectPayment on the terminal charges through the paired device"() {
+        given:
+        stubOwing()
+        posDeviceRepository.findById(6) >> Optional.of(new PosDevice(6, "dev-token-1", "Front Desk", null, LocalDateTime.now(),
+                LocalDateTime.now(), LocalDateTime.now()))
+
+        when:
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Terminal(6)), null)
+
+        then:
+        1 * paymentService.chargeFullStay({ it.id() == 9 }, 240.00, _, "dev-token-1", null)
+    }
+
+    def "collectPayment is recorded in History with the amount and how it was paid"() {
+        given:
+        stubOwing()
+
+        when:
+        reservationService.collectPayment(1, Optional.empty(), 60.00)
+
+        then:
+        1 * auditService.record({
+            it.action() == AuditAction.CHARGED && it.reservationId() == 1 && it.amount() == 60.00 &&
+                    it.details() == [for: "payment toward stay", method: "paid outside the system"]
+        })
+    }
+
+    def "collectPayment refuses more than is owed, saying how much is owed"() {
+        given:
+        stubOwing()
+        paid = 100.00
+
+        when:
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Card("token-1")), 150.00)
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message == "That's more than the \$140.00 owed."
+        0 * paymentService.chargeFullStay(*_)
+    }
+
+    def "collectPayment refuses a stay with nothing left to pay"() {
+        given:
+        stubOwing()
+        paid = 240.00
+
+        when:
+        reservationService.collectPayment(1, Optional.of(new PaymentSource.Card("token-1")), null)
 
         then:
         thrown(StayAlreadySettledException)
         0 * paymentService.chargeFullStay(*_)
+    }
+
+    def "collectPayment refuses a stay that's over"() {
+        given:
+        stubOwing(Reservation.ReservationStatus.CHECKED_OUT)
+
+        when:
+        reservationService.collectPayment(1, Optional.empty(), null)
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message == "Only a booked or checked-in stay can be paid toward. This reservation is checked out."
+        0 * paymentService.recordPaymentOutsideSystem(*_)
+    }
+
+    def "balance reports the total, what's been paid, what's owed, and whether a card is on file"() {
+        given:
+        stubOwing()
+        paid = 100.00
+        paymentService.hasUsableCardOnFile(9) >> true
+
+        expect:
+        reservationService.balance(1) == new StayBalance(240.00, 100.00, 140.00, true)
     }
 
     def "estimateTotal uses the guest's legacy price when legacy pricing is enabled"() {

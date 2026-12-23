@@ -18,8 +18,8 @@ const emptyStay = { roomId: '', checkInDate: '', checkOutDate: '', guestCount: 1
 
 const PAYMENT_OPTIONS = [
     ['PAID_IN_FULL', 'Paid in full', 'They paid the whole stay outside the system (cash, the standalone terminal).'],
-    ['PARTIAL', 'Paid part of it', 'Record what they paid; the rest shows as owing and is collected with Settle Stay.'],
-    ['UNPAID', 'Not paid yet', 'Nothing paid so far; the stay shows as owing and is collected with Settle Stay.']
+    ['PARTIAL', 'Paid part of it', 'Record what they paid; the rest shows as owing and is collected with Collect Payment on the reservation.'],
+    ['UNPAID', 'Not paid yet', 'Nothing paid so far; the stay shows as owing and is collected with Collect Payment on the reservation.']
 ]
 
 // Entering a guest who checked in on paper and is still staying, so the system matches reality.

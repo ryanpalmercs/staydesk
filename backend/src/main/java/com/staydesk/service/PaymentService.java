@@ -30,6 +30,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -502,16 +503,24 @@ public class PaymentService {
      * credential, letting the caller fall back to {@link #chargeExtraTerminal}.
      */
     public FolioPayment chargeExtraToCardOnFile(Folio folio, BigDecimal amount, String description, String customerEmail) {
-        LocalDateTime now = LocalDateTime.now();
-
-        ReusablePaymentCredential credential = reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(folio.id())
-                .stream()
-                .filter(c -> c.expiresAt() == null || c.expiresAt().isAfter(now))
-                .filter(c -> !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(c.provider()))
-                .findFirst()
-                .orElseThrow(NoReusableCredentialException::new);
+        ReusablePaymentCredential credential = usableCardOnFile(folio.id()).orElseThrow(NoReusableCredentialException::new);
 
         return chargeStoredCredential(folio, credential, amount, description, customerEmail);
+    }
+
+    /** Whether the folio has a real, unexpired card on file that can be charged. */
+    public boolean hasUsableCardOnFile(int folioId) {
+        return usableCardOnFile(folioId).isPresent();
+    }
+
+    private Optional<ReusablePaymentCredential> usableCardOnFile(int folioId) {
+        LocalDateTime now = LocalDateTime.now();
+
+        return reusablePaymentCredentialRepository.findByFolioIdAndRevokedFalse(folioId)
+                                                  .stream()
+                                                  .filter(c -> c.expiresAt() == null || c.expiresAt().isAfter(now))
+                                                  .filter(c -> !ProviderFactory.CARD_PRESENT_RECORD_ONLY_PROVIDER.equals(c.provider()))
+                                                  .findFirst();
     }
 
     /**

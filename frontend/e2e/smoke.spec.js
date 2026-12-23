@@ -76,7 +76,7 @@ test('a phone booking for later is extended, gets another guest, and is cancelle
     await expect(card.getByText('Cancelled')).toBeVisible()
 })
 
-test('a guest still here from the paper days is entered, partly paid, and shows checked in', async ({ page }) => {
+test('a guest still here from the paper days is entered partly paid, then pays the rest in cash', async ({ page }) => {
     const guest = uniqueGuest()
 
     await page.goto('/paper-stay')
@@ -104,4 +104,17 @@ test('a guest still here from the paper days is entered, partly paid, and shows 
     const card = reservationCard(page, guest)
     await expect(card.getByText('Checked In')).toBeVisible()
     await expect(card.getByText(roomNumber.trim(), { exact: true })).toBeVisible()
+    await expect(card.getByText('Payment needed')).toBeVisible()
+
+    // The $150 still owed is collected in cash (#355).
+    await card.getByRole('button', { name: 'Collect Payment', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByLabel(/Amount to pay now/)).toHaveValue('150.00')
+    await dialog.getByRole('button', { name: 'Paid Outside the System', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Record $150.00 Paid', exact: true }).click()
+    await expect(dialog.getByText('Nothing more is owed on this stay.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+
+    await expect(card.getByText('Payment needed')).toBeHidden()
+    await expect(card.getByRole('button', { name: 'Collect Payment', exact: true })).toBeHidden()
 })

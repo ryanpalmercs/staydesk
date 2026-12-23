@@ -113,8 +113,20 @@ export function createMultiRoomReservation(payload) {
     return api.post('/reservations/multi', payload)
 }
 
-export function getUnsettledReservations() {
-    return api.get('/reservations/unsettled')
+// Booked or checked-in reservations whose folio still owes money (#355).
+export function getOwingReservations() {
+    return api.get('/reservations/owing')
+}
+
+// { total, paid, owed, hasCardOnFile } for a reservation's folio.
+export function getStayBalance(id) {
+    return api.get(`/reservations/${id}/balance`)
+}
+
+// A payment toward what the stay owes: { method: 'CARD' | 'TERMINAL' | 'CARD_ON_FILE' |
+// 'OUTSIDE_SYSTEM', paymentMethodId, posDeviceId, amount }. No amount pays the whole balance.
+export function collectPayment(id, payment) {
+    return api.post(`/reservations/${id}/collect-payment`, payment)
 }
 
 // Who did what to a reservation and its folio, oldest first (#507).

@@ -54,6 +54,7 @@ export function describeDetails(entry, roomNumberById = {}) {
         parts.push(`paper price ${money(d.stayTotal)} (system ${money(d.systemPrice)})`)
     }
     if (d.for) parts.push(d.for)
+    if (d.method) parts.push(d.method)
     if (d.charged === false) parts.push('the charge failed')
 
     return parts.join(' · ')

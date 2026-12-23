@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { getReservations, deleteReservation, checkIn, checkOut, cancelReservation, checkInTerminal, getUnsettledReservations } from "../api/reservationApi"
+import { getReservations, deleteReservation, checkIn, checkOut, cancelReservation, checkInTerminal, getOwingReservations } from "../api/reservationApi"
 import { getRooms } from "../api/roomApi"
 import { getRoomTypes } from "../api/roomTypeApi"
 import ReservationModal from "../components/ReservationModal"
@@ -17,6 +17,7 @@ import ConfirmDialog from "../components/ConfirmDialog"
 import ExtendStayModal from "../components/ExtendStayModal"
 import AssignRoomModal from "../components/AssignRoomModal"
 import MoveRoomModal from "../components/MoveRoomModal"
+import CollectPaymentModal from "../components/CollectPaymentModal"
 import { StickyNote } from "lucide-react"
 import { isExtendBlocked, EXTEND_BLOCKED_MESSAGE } from "../utils/reservationAvailability"
 import { getActivityVersion } from "../api/activityApi"
@@ -47,7 +48,8 @@ function ReservationsPage() {
     const [sortKey, setSortKey] = useState('checkInDate')
     const [sortDir, setSortDir] = useState('desc')
     const [cancelTarget, setCancelTarget] = useState(null)
-    const [unsettledIds, setUnsettledIds] = useState(new Set())
+    const [owingIds, setOwingIds] = useState(new Set())
+    const [collectTarget, setCollectTarget] = useState(null)
     const [extendTarget, setExtendTarget] = useState(null)
     const [assignRoomTarget, setAssignRoomTarget] = useState(null)
     const [moveRoomTarget, setMoveRoomTarget] = useState(null)
@@ -73,9 +75,9 @@ function ReservationsPage() {
 
     async function fetchReservations() {
         setLoading(true)
-        const [res, unsettledRes, versionRes] = await Promise.all([getReservations(), getUnsettledReservations(), getActivityVersion()])
+        const [res, owingRes, versionRes] = await Promise.all([getReservations(), getOwingReservations(), getActivityVersion()])
         setReservations(res.data)
-        setUnsettledIds(new Set(unsettledRes.data.map(r => r.id)))
+        setOwingIds(new Set(owingRes.data.map(r => r.id)))
         setAsOf(versionRes.data.asOf)
         setLoading(false)
     }
@@ -289,7 +291,9 @@ function ReservationsPage() {
                         const roomType = roomTypeMap[res.roomTypeId]
                         return (
                             <div key={res.id} className="feat-card relative">
-                                {unsettledIds.has(res.id) && (
+                                {/* Owing and not expected to pay later: in a room already, or a walk-in. A phone booking
+                                    paying at check-in doesn't get the badge (#355). */}
+                                {owingIds.has(res.id) && (res.status === 'CHECKED_IN' || res.channel === 'WALK_IN') && (
                                     <span className="absolute top-3 left-1/2 -translate-x-1/2 inline-block px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 border border-amber-300">
                                         Payment needed
                                     </span>
@@ -321,8 +325,9 @@ function ReservationsPage() {
                                     <p className="text-xs text-muted italic mb-3">{guest.notes}</p>
                                 )}
                                 <div className="flex gap-4 justify-end">
-                                    {/* No "pay now" action here yet - settleWalkInStay/settleWalkInStayTerminal are
-                                        backend-only until #355 builds a real standalone entry point for them. */}
+                                    {owingIds.has(res.id) && (res.status === 'CONFIRMED' || res.status === 'CHECKED_IN') && (
+                                        <button onClick={() => setCollectTarget(res)} className="text-sm font-medium text-green hover:text-black">Collect Payment</button>
+                                    )}
                                     {res.status === 'CONFIRMED' && res.roomId == null && (
                                         <button onClick={() => setAssignRoomTarget(res)} className="text-sm font-medium text-muted hover:text-green">Assign Room</button>
                                     )}
@@ -405,6 +410,15 @@ function ReservationsPage() {
                     reservationId={assignRoomTarget.id}
                     onSaved={() => { setAssignRoomTarget(null); fetchReservations() }}
                     onClose={() => setAssignRoomTarget(null)}
+                />
+            )}
+
+            {collectTarget != null && (
+                <CollectPaymentModal
+                    reservation={collectTarget}
+                    guestName={guestMap[collectTarget.guestId] ? formatGuestName(guestMap[collectTarget.guestId]) : null}
+                    onSaved={() => { setCollectTarget(null); fetchReservations() }}
+                    onClose={() => setCollectTarget(null)}
                 />
             )}
 

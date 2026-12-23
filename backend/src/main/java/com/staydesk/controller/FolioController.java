@@ -13,7 +13,6 @@ import com.staydesk.model.request.ChargeExtraRequest;
 import com.staydesk.model.request.ChargeExtraTerminalRequest;
 import com.staydesk.model.Folio;
 import com.staydesk.model.FolioItem;
-import com.staydesk.model.request.SettleStayRequest;
 import com.staydesk.repository.FolioItemRepository;
 import com.staydesk.repository.FolioPaymentRepository;
 import com.staydesk.repository.FolioRepository;
@@ -190,11 +189,5 @@ public class FolioController {
             LOGGER.error("Failed to capture payment for folio {}", id, e);
             return ResponseEntity.internalServerError().build();
         }
-    }
-
-    @PostMapping("{folioId}/settle-stay")
-    public ResponseEntity<Folio> settleStay(@PathVariable Integer folioId, @Valid @RequestBody SettleStayRequest request) {
-        LOGGER.info("Settling walk-in stay for folio {}", folioId);
-        return ResponseEntity.ok(reservationService.settleWalkInStay(folioId, request.payment().toPaymentSource()));
     }
 }

@@ -17,7 +17,9 @@ function AcceptJsPaymentForm({ onSubmitToken, onCancel, dual, submitLabel, amoun
     )
 }
 
-function PaymentMethodStep({ amount, amountLabel = 'Amount', description, dual = false, submitLabel = 'Confirm', onSubmitToken, onSubmitTerminal, onCancel, terminalErrorMessage = 'Payment failed. The card may have been declined on the terminal.', recordOnlyErrorMessage = 'Payment failed.', }) {
+// allowRecordOnly: false where the caller offers "Paid Outside the System" itself (Collect
+// Payment), so staff don't see two ways to record a card run on the standalone terminal (#524).
+function PaymentMethodStep({ amount, amountLabel = 'Amount', description, dual = false, submitLabel = 'Confirm', onSubmitToken, onSubmitTerminal, onCancel, terminalErrorMessage = 'Payment failed. The card may have been declined on the terminal.', recordOnlyErrorMessage = 'Payment failed.', allowRecordOnly = true, }) {
     const [provider, setProvider] = useState(null)
     const [posDevices, setPosDevices] = useState([])
     const [cardPresentRecordOnly, setCardPresentRecordOnly] = useState(false)
@@ -51,7 +53,8 @@ function PaymentMethodStep({ amount, amountLabel = 'Amount', description, dual =
     }
 
     const hasManualProvider = provider === 'authorizenet'
-    const noDeviceRecordOnly = posDevices.length === 0 && cardPresentRecordOnly
+    const noDeviceRecordOnly = allowRecordOnly && posDevices.length === 0 && cardPresentRecordOnly
+    const nothingToChargeWith = !allowRecordOnly && provider != null && posDevices.length === 0 && !hasManualProvider
 
     return (
         <>
@@ -103,6 +106,9 @@ function PaymentMethodStep({ amount, amountLabel = 'Amount', description, dual =
                     amount={amount}
                     amountLabel={amountLabel}
                 />
+            )}
+            {nothingToChargeWith && (
+                <p className="text-sm text-error">No terminal or card entry is set up. Go back and use Paid Outside the System if the card was run on the standalone terminal.</p>
             )}
             {!useTerminal && posDevices.length > 0 && !hasManualProvider && (
                 <p className="text-sm text-error">Terminal unavailable and no backup card entry is configured. Contact support.</p>
