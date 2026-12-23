@@ -49,6 +49,8 @@ describe('MoveRoomModal', () => {
         render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
 
         const roomSelects = await screen.findAllByRole('combobox')
+        // The free rooms load after the dialog opens.
+        await waitFor(() => expect(roomSelects[1].querySelector('option[value="10"]')).not.toBeNull())
         await user.selectOptions(roomSelects[1], '10')
         await user.click(screen.getByRole('button', { name: 'Move Room' }))
 
@@ -62,6 +64,8 @@ describe('MoveRoomModal', () => {
         render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
 
         const roomSelects = await screen.findAllByRole('combobox')
+        // The free rooms load after the dialog opens.
+        await waitFor(() => expect(roomSelects[1].querySelector('option[value="10"]')).not.toBeNull())
         await user.selectOptions(roomSelects[1], '10')
         await user.click(screen.getByRole('button', { name: 'Move Room' }))
 
@@ -92,6 +96,8 @@ describe('MoveRoomModal', () => {
         render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
 
         const roomSelects = await screen.findAllByRole('combobox')
+        // The free rooms load after the dialog opens.
+        await waitFor(() => expect(roomSelects[1].querySelector('option[value="10"]')).not.toBeNull())
         await user.selectOptions(roomSelects[1], '10')
         await user.click(screen.getByRole('button', { name: 'Move Room' }))
 
@@ -105,6 +111,8 @@ describe('MoveRoomModal', () => {
         render(<MoveRoomModal reservation={reservation} onSaved={vi.fn()} onClose={vi.fn()} />)
 
         const roomSelects = await screen.findAllByRole('combobox')
+        // The free rooms load after the dialog opens.
+        await waitFor(() => expect(roomSelects[1].querySelector('option[value="10"]')).not.toBeNull())
         await user.selectOptions(roomSelects[1], '10')
         await user.click(screen.getByRole('button', { name: 'Move Room' }))
 
