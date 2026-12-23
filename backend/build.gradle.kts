@@ -64,6 +64,7 @@ dependencies {
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.spockframework:spock-core:2.3-groovy-4.0")
+    testImplementation("org.springframework.security:spring-security-test")
     // Runs repository tests against a real Postgres built from the Flyway migrations (needs Docker).
     testImplementation("org.testcontainers:postgresql")
 }

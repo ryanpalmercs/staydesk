@@ -7,11 +7,10 @@ import CheckingOutTodayModal from '../components/CheckingOutTodayModal'
 import OccupancyModal from '../components/OccupancyModal'
 import RoomTypeAvailabilityGrid from '../components/RoomTypeAvailabilityGrid'
 import useReservationData from '../hooks/useReservationData'
-import useReservationActions from '../hooks/useReservationActions'
+import useReservationScreen from '../components/reservation-actions/useReservationScreen'
 import useStaleness from '../hooks/useStaleness'
 import StaleDataBanner from '../components/StaleDataBanner'
 import './DashboardPage.css'
-import ReservationActionModals from '../components/ReservationActionModals'
 
 function DashboardPage() {
     const { displayName } = useAuth()
@@ -20,17 +19,10 @@ function DashboardPage() {
     const [showOccupancyModal, setShowOccupancyModal] = useState(false)
 
     const data = useReservationData()
-    const actions = useReservationActions({ fetchData: data.fetchData })
+    const screen = useReservationScreen(data)
     const freshness = useStaleness(data.asOf)
 
-    async function handleCheckOutFromModal(reservationId) {
-        try {
-            await actions.checkOutReservation(reservationId)
-            setShowCheckingOutModal(false)
-        } catch (err) {
-            console.error('Check-out failed:', err)
-        }
-    }
+    const reservationById = id => data.reservations.find(r => r.id === id)
 
     const today = format(new Date(), 'yyyy-MM-dd')
     const occupiedCount = data.rooms.filter(r => r.status === 'OCCUPIED').length
@@ -94,7 +86,7 @@ function DashboardPage() {
                     onClose={() => setShowCheckingInModal(false)}
                     onCheckIn={reservationId => {
                         setShowCheckingInModal(false)
-                        actions.setCheckInTarget(reservationId)
+                        screen.run('checkIn', reservationById(reservationId))
                     }}
                 />
             )}
@@ -105,10 +97,13 @@ function DashboardPage() {
                     guestsMap={data.guestsMap}
                     roomLabel={data.roomLabel}
                     onClose={() => setShowCheckingOutModal(false)}
-                    onCheckOut={handleCheckOutFromModal}
+                    onCheckOut={reservationId => {
+                        setShowCheckingOutModal(false)
+                        screen.run('checkOut', reservationById(reservationId))
+                    }}
                     onExtend={reservationId => {
                         setShowCheckingOutModal(false)
-                        actions.setExtendTarget(data.reservations.find(r => r.id === reservationId))
+                        screen.run('extendStay', reservationById(reservationId))
                     }}
                 />
             )}
@@ -122,21 +117,12 @@ function DashboardPage() {
                     onClose={() => setShowOccupancyModal(false)}
                     onSelectRoom={r => {
                         setShowOccupancyModal(false)
-                        actions.setSelectedEvent({
-                            reservationId: r.id,
-                            status: r.status,
-                            guestId: r.guestId,
-                            roomId: r.roomId,
-                            roomTypeId: r.roomTypeId,
-                            roomNumber: data.roomsMap[r.roomId]?.roomNumber ?? Infinity,
-                            checkInDate: r.checkInDate,
-                            checkOutDate: r.checkOutDate
-                        })
+                        screen.openSummary(r.id)
                     }}
                 />
             )}
 
-            <ReservationActionModals {...actions} {...data} />
+            {screen.element}
         </div>
     )
 }

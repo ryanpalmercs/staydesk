@@ -4,8 +4,7 @@ import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import interactionPlugin from '@fullcalendar/interaction'
 import useReservationData from '../hooks/useReservationData'
-import useReservationActions from '../hooks/useReservationActions'
-import ReservationActionModals from '../components/ReservationActionModals'
+import useReservationScreen from '../components/reservation-actions/useReservationScreen'
 
 const STATUS_COLORS = {
     CONFIRMED: { backgroundColor: '#F0E0C8', textColor: '#7A4E2D', borderColor: '#F0E0C8' },
@@ -18,7 +17,7 @@ function CalendarPage() {
     const [visibleStatuses, setVisibleStatuses] = useState(new Set(['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT']))
 
     const data = useReservationData()
-    const actions = useReservationActions({ fetchData: data.fetchData })
+    const screen = useReservationScreen(data)
 
     function toggleStatus(status) {
         setVisibleStatuses(prev => {
@@ -38,13 +37,7 @@ function CalendarPage() {
             ...STATUS_COLORS[r.status],
             extendedProps: {
                 reservationId: r.id,
-                status: r.status,
-                guestId: r.guestId,
-                roomId: r.roomId,
-                roomTypeId: r.roomTypeId,
-                roomNumber: data.roomsMap[r.roomId]?.roomNumber ?? Infinity,
-                checkInDate: r.checkInDate,
-                checkOutDate: r.checkOutDate
+                roomNumber: data.roomsMap[r.roomId]?.roomNumber ?? Infinity
             }
         }))
 
@@ -81,7 +74,7 @@ function CalendarPage() {
                     eventOrder="roomNumber"
                     eventContent={arg => (
                         <div
-                            onClick={() => actions.setSelectedEvent(arg.event.extendedProps)}
+                            onClick={() => screen.openSummary(arg.event.extendedProps.reservationId)}
                             style={{ cursor: 'pointer', padding: '2px 4px', width: '100%', fontSize: '0.85em' }}
                         >
                             {arg.event.title}
@@ -91,7 +84,7 @@ function CalendarPage() {
                 />
             </div>
 
-            <ReservationActionModals {...actions} {...data} />
+            {screen.element}
         </div>
     )
 }
