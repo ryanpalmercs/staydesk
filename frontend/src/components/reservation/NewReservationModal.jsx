@@ -301,30 +301,29 @@ function NewReservationModal({ onSaved, onClose }) {
                                 onDateLeftInsetChange={setDateLeftInset}
                                 guest={guest}
                                 showGuestNotes
-                            >
-                                <div className="flex flex-col gap-1">
-                                    <button type="button" onClick={() => setShowExtras(true)} className="text-sm font-medium text-green hover:text-black self-start">
-                                        {stagedExtras.length ? 'Change Extras' : 'Add Extras'}
-                                    </button>
-                                    {stagedExtras.length > 0 && (
-                                        <p className="text-sm text-black">
-                                            {stagedExtras.map(item => `${item.name}${item.quantity > 1 ? ` x${item.quantity}` : ''}`).join(', ')}
-                                        </p>
-                                    )}
-                                </div>
-                            </StayDetailsFields>
+                            />
                         </div>
 
                         <div className="flex flex-col gap-3 px-6 py-4 border-t border-tan flex-shrink-0">
                             {estimate && <p className="text-sm text-black font-medium">Grand Total: ${estimate.total.toFixed(2)}</p>}
                             {estimate && <PriceBreakdown nights={estimate.nights} />}
+                            {stagedExtras.length > 0 && (
+                                <p className="text-sm text-black">
+                                    Extras: {stagedExtras.map(item => `${item.name}${item.quantity > 1 ? ` x${item.quantity}` : ''}`).join(', ')}
+                                </p>
+                            )}
 
                             {error && <p className="text-sm text-error">{error}</p>}
 
-                            <div className="flex justify-between gap-3">
-                                <button type="button" onClick={() => setStep('guest')} className="btn btn-secondary">
-                                    Change Guest
-                                </button>
+                            <div className="flex flex-wrap justify-between gap-3">
+                                <div className="flex gap-3">
+                                    <button type="button" onClick={() => setStep('guest')} className="btn btn-secondary">
+                                        Change Guest
+                                    </button>
+                                    <button type="button" onClick={() => setShowExtras(true)} className="btn btn-secondary">
+                                        {stagedExtras.length ? 'Change Extras' : 'Add Extras'}
+                                    </button>
+                                </div>
                                 <div className="flex gap-3">
                                     <button type="button" onClick={onClose} className="btn btn-secondary">Cancel</button>
                                     <button type="submit" className="btn btn-primary">Continue</button>

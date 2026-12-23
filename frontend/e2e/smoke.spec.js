@@ -92,7 +92,7 @@ test('a phone booking for later is extended, gets another guest, and is cancelle
     await expect(extras.getByLabel('Running total').getByText(/Pet Fee · 2 nights × \$25\.00/)).toBeVisible()
     await extras.getByRole('button', { name: /^Add \$\d+\.\d{2} to Booking$/ }).click()
     const booking = page.getByRole('dialog')
-    await expect(booking.getByText('Pet Fee', { exact: true })).toBeVisible()
+    await expect(booking.getByText('Extras: Pet Fee', { exact: true })).toBeVisible()
     await expect(booking.getByRole('button', { name: 'Change Extras', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Continue', exact: true }).click()
 
