@@ -69,6 +69,22 @@ describe('FeatureRoute', () => {
         expect(screen.queryByText('Booking page')).not.toBeInTheDocument()
     })
 
+    it('shows the fallback instead of going home, when one is given', async () => {
+        getFeatureFlags.mockReturnValue(flagsResponse({ housekeepingEnabled: false }))
+        render(
+            <MemoryRouter initialEntries={['/housekeeping']}>
+                <Routes>
+                    <Route path="/" element={<p>Home</p>} />
+                    <Route path="/housekeeping" element={
+                        <FeatureRoute flag="housekeepingEnabled" fallback={<p>Timesheet</p>}><p>Housekeeping board</p></FeatureRoute>
+                    } />
+                </Routes>
+            </MemoryRouter>
+        )
+        expect(await screen.findByText('Timesheet')).toBeInTheDocument()
+        expect(screen.queryByText('Housekeeping board')).not.toBeInTheDocument()
+    })
+
     it('sends the visitor home when the flags can\'t be loaded', async () => {
         renderAt(Promise.reject(new Error('down')))
         expect(await screen.findByText('Home')).toBeInTheDocument()

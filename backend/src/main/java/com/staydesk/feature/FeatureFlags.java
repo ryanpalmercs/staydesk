@@ -22,8 +22,9 @@ public class FeatureFlags {
                         @Value("${QUICKBOOKS_PAYROLL_ENABLED:false}") boolean quickBooksPayroll,
                         @Value("${WELCOME_PAGE_ENABLED:false}") boolean welcomePage,
                         @Value("${INVENTORY_ENABLED:false}") boolean inventory,
-                        @Value("${MULTI_ROOM_BOOKING_ENABLED:false}") boolean multiRoomBooking) {
-        this(enabledSet(onlineBooking, remoteCheckIn, quickBooksPayroll, welcomePage, inventory, multiRoomBooking));
+                        @Value("${MULTI_ROOM_BOOKING_ENABLED:false}") boolean multiRoomBooking,
+                        @Value("${HOUSEKEEPING_ENABLED:false}") boolean housekeeping) {
+        this(enabledSet(onlineBooking, remoteCheckIn, quickBooksPayroll, welcomePage, inventory, multiRoomBooking, housekeeping));
     }
 
     private FeatureFlags(Set<Feature> enabled) {
@@ -31,7 +32,8 @@ public class FeatureFlags {
     }
 
     private static Set<Feature> enabledSet(boolean onlineBooking, boolean remoteCheckIn, boolean quickBooksPayroll,
-                                           boolean welcomePage, boolean inventory, boolean multiRoomBooking) {
+                                           boolean welcomePage, boolean inventory, boolean multiRoomBooking,
+                                           boolean housekeeping) {
         Set<Feature> on = EnumSet.noneOf(Feature.class);
         if (onlineBooking) on.add(Feature.ONLINE_BOOKING);
         if (remoteCheckIn) on.add(Feature.REMOTE_CHECKIN);
@@ -39,6 +41,7 @@ public class FeatureFlags {
         if (welcomePage) on.add(Feature.WELCOME_PAGE);
         if (inventory) on.add(Feature.INVENTORY);
         if (multiRoomBooking) on.add(Feature.MULTI_ROOM_BOOKING);
+        if (housekeeping) on.add(Feature.HOUSEKEEPING);
         return on;
     }
 

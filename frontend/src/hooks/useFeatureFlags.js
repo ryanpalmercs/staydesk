@@ -8,7 +8,8 @@ export const ALL_OFF = Object.freeze({
     remoteCheckInEnabled: false,
     quickBooksPayrollEnabled: false,
     welcomePageEnabled: false,
-    inventoryEnabled: false
+    inventoryEnabled: false,
+    housekeepingEnabled: false
 })
 
 let pending = null

@@ -27,6 +27,7 @@ public class FeatureFlagsController {
                 featureFlags.isEnabled(Feature.REMOTE_CHECKIN),
                 featureFlags.isEnabled(Feature.QUICKBOOKS_PAYROLL),
                 featureFlags.isEnabled(Feature.WELCOME_PAGE),
-                featureFlags.isEnabled(Feature.INVENTORY));
+                featureFlags.isEnabled(Feature.INVENTORY),
+                featureFlags.isEnabled(Feature.HOUSEKEEPING));
     }
 }

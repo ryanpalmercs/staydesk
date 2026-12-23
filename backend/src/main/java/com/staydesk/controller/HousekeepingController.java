@@ -1,5 +1,7 @@
 package com.staydesk.controller;
 
+import com.staydesk.feature.Feature;
+import com.staydesk.feature.RequiresFeature;
 import com.staydesk.exception.InvalidHousekeepingTransitionException;
 import com.staydesk.model.Employee;
 import com.staydesk.model.dto.HousekeepingBoardRowDto;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 @RestController
+@RequiresFeature(Feature.HOUSEKEEPING)
 @RequestMapping("/housekeeping")
 public class HousekeepingController {
 

@@ -12,6 +12,7 @@ import ReservationsPage from './pages/ReservationsPage'
 import PayrollPage from './pages/PayrollPage'
 import DashboardPage from './pages/DashboardPage'
 import HousekeepingDashboardPage from './pages/HousekeepingDashboardPage'
+import HomeRedirect from './components/HomeRedirect'
 import InventoryPage from './pages/InventoryPage'
 import SettingsPage from './pages/SettingsPage'
 import EmployeesPage from './pages/EmployeesPage'
@@ -119,7 +120,7 @@ export default function App() {
                                         </Route>
                                         <Route element={<ProtectedRoute allowedRoles={['HOUSEKEEPING', 'ADMIN', 'MANAGER']} />}>
                                             <Route element={<Layout />}>
-                                                <Route path="/housekeeping" element={<HousekeepingDashboardPage />} />
+                                                <Route path="/housekeeping" element={<FeatureRoute flag="housekeepingEnabled" fallback={<HomeRedirect />}><HousekeepingDashboardPage /></FeatureRoute>} />
                                                 <Route path="/inventory" element={<FeatureRoute flag="inventoryEnabled"><InventoryPage /></FeatureRoute>} />
                                             </Route>
                                         </Route>

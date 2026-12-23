@@ -1,5 +1,6 @@
 package com.staydesk.feature
 
+import com.staydesk.controller.HousekeepingController
 import com.staydesk.controller.InventoryController
 import com.staydesk.controller.PayrollSyncController
 import com.staydesk.controller.PublicBookingController
@@ -79,6 +80,7 @@ class FeatureGateInterceptorSpec extends Specification {
         QuickBooksConnectController | Feature.QUICKBOOKS_PAYROLL
         PayrollSyncController       | Feature.QUICKBOOKS_PAYROLL
         InventoryController         | Feature.INVENTORY
+        HousekeepingController      | Feature.HOUSEKEEPING
     }
 
     @Unroll
@@ -93,7 +95,7 @@ class FeatureGateInterceptorSpec extends Specification {
 
     def "every flag is off unless its env var says true"() {
         given:
-        def flags = new FeatureFlags(false, false, false, false, false, false)
+        def flags = new FeatureFlags(false, false, false, false, false, false, false)
 
         expect:
         Feature.values().every { !flags.isEnabled(it) }

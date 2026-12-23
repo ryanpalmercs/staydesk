@@ -3,8 +3,11 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import api from '../api/baseApi'
+import { useFeatureFlags } from '../hooks/useFeatureFlags'
+import { homePath } from '../utils/homePath'
 
 export default function LoginPage() {
+    const { flags, status: flagsStatus } = useFeatureFlags()
     const { session, loading } = useAuth()
     // TODO: Implement mode at a later time if employee emails are a thing
 
@@ -27,7 +30,11 @@ export default function LoginPage() {
 
     if (!loading && session) {
         const role = session.user?.app_metadata?.role
-        return <Navigate to={role === 'HOUSEKEEPING' ? '/housekeeping' : '/'} replace />
+        // Housekeeping's home depends on whether the housekeeping board is on (#528).
+        if (role === 'HOUSEKEEPING' && flagsStatus === 'loading') {
+            return null
+        }
+        return <Navigate to={homePath(role, flags, session.user?.id)} replace />
     }
 
     async function handleSubmit(e) {

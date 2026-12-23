@@ -13,5 +13,10 @@ public enum Feature {
     /** Inventory tracking (supplies, restocks, low-stock alerts). */
     INVENTORY,
     /** Booking several rooms in one reservation. */
-    MULTI_ROOM_BOOKING
+    MULTI_ROOM_BOOKING,
+    /**
+     * The housekeeping board (room cleaning status and assignments). While off, checkout still
+     * records rooms as dirty, so the board is current when it's turned on.
+     */
+    HOUSEKEEPING
 }
