@@ -22,6 +22,7 @@ import com.staydesk.model.Room;
 import com.staydesk.model.RoomType;
 import com.staydesk.model.dto.BillingAddress;
 import com.staydesk.model.dto.CheckInEstimateResponse;
+import com.staydesk.model.dto.StayBalance;
 import com.staydesk.model.dto.ReservationEstimateResponse;
 import com.staydesk.model.ManagerApprovalRecord;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
@@ -44,6 +45,7 @@ import com.staydesk.reservation.pricing.StayRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -52,6 +54,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -297,33 +300,74 @@ public class ReservationService {
         return new ReservationDraftResult(savedReservation, updatedFolio, quote.total());
     }
 
-    @Transactional
-    public Folio settleWalkInStay(int folioId, PaymentSource payment) {
-        PaymentSourceResolver.ResolvedPayment resolved = paymentSourceResolver.resolve(payment);
-        return settleWalkInStayInternal(folioId, resolved.providerName(), resolved.token());
+    /** What a reservation's folio totals, what's been paid toward it, and what's still owed (#355). */
+    public StayBalance balance(int reservationId) {
+        Reservation reservation = reservationRepository.findById(reservationId).orElseThrow(ReservationNotFoundException::new);
+        Folio folio = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+
+        return balanceOf(folio);
     }
 
-    private Folio settleWalkInStayInternal(int folioId, String providerName, String paymentToken) {
-        Folio folio = folioRepository.findById(folioId).orElseThrow(FolioNotFoundException::new);
+    private StayBalance balanceOf(Folio folio) {
+        return new StayBalance(folio.total(), paymentService.amountPaid(folio.id()), paymentService.balanceDue(folio),
+                paymentService.hasUsableCardOnFile(folio.id()));
+    }
 
-        List<Reservation> reservations = reservationRepository.findByFolioId(folioId);
+    /**
+     * Takes a payment toward what a booked or checked-in stay owes (#355): the whole balance, or
+     * part of it when {@code amount} is given. Charges what's on the folio (a paper stay's price,
+     * an override, extras) less what's been paid; it doesn't reprice the stay. {@code payment} is
+     * empty when the money was taken outside the system (cash, the standalone terminal) and is
+     * only recorded.
+     */
+    @Transactional
+    public StayBalance collectPayment(int reservationId, Optional<PaymentSource> payment, BigDecimal amount) {
+        Reservation reservation = reservationRepository.findById(reservationId).orElseThrow(ReservationNotFoundException::new);
 
-        if (reservations.isEmpty()) {
-            throw new FolioNotFoundException();
+        if (reservation.status() != Reservation.ReservationStatus.CONFIRMED
+            && reservation.status() != Reservation.ReservationStatus.CHECKED_IN) {
+            throw new InvalidReservationException("Only a booked or checked-in stay can be paid toward. This reservation is "
+                    + reservation.status().name().toLowerCase(Locale.US).replace('_', ' ') + ".");
         }
 
-        // What's on the folio and not yet paid: the stay's nights at the price on the folio (a
-        // paper stay's price, an override) plus extras, less anything already paid.
-        BigDecimal due = paymentService.balanceDue(folio);
+        Folio folio = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+        BigDecimal owed = paymentService.balanceDue(folio);
 
-        if (due.signum() <= 0) {
+        if (owed.signum() <= 0) {
             throw new StayAlreadySettledException();
         }
 
-        paymentService.chargeFullStay(folio, due, providerName, paymentToken, resolveGuestEmail(reservations.getFirst().guestId()));
-        auditService.record(AuditEvent.folio(AuditAction.CHARGED, folioId).withAmount(due).withDetail("for", "settle stay"));
+        BigDecimal paying = amount == null ? owed : amount;
 
-        return folio;
+        if (paying.signum() <= 0) {
+            throw new InvalidReservationException("The amount must be more than $0.00.");
+        }
+
+        if (paying.compareTo(owed) > 0) {
+            throw new InvalidReservationException("That's more than the $" + owed.setScale(2, RoundingMode.HALF_UP) + " owed.");
+        }
+
+        String email = resolveGuestEmail(reservation.guestId());
+        String method;
+
+        if (payment.isEmpty()) {
+            paymentService.recordPaymentOutsideSystem(folio, reservationId, paying);
+            method = "paid outside the system";
+        } else if (payment.get() instanceof PaymentSource.CardOnFile) {
+            paymentService.chargeExtraToCardOnFile(folio, paying, "Payment toward stay", email);
+            method = "card on file";
+        } else {
+            PaymentSourceResolver.ResolvedPayment resolved = paymentSourceResolver.resolve(payment.get());
+            paymentService.chargeFullStay(folio, paying, resolved.providerName(), resolved.token(), email);
+            method = payment.get() instanceof PaymentSource.Terminal ? "terminal" : "card";
+        }
+
+        auditService.record(AuditEvent.reservation(AuditAction.CHARGED, reservation)
+                                      .withAmount(paying)
+                                      .withDetail("for", "payment toward stay")
+                                      .withDetail("method", method));
+
+        return balanceOf(folio);
     }
 
     /** {@code rateType} is accepted for API compatibility and ignored: the tier comes from the nights. */

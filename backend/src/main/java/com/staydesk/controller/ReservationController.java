@@ -22,9 +22,11 @@ import com.staydesk.model.dto.CheckInEstimateResponse;
 import com.staydesk.model.dto.CheckInResult;
 import com.staydesk.model.dto.ExtendStayResult;
 import com.staydesk.model.dto.ShortenStayResult;
+import com.staydesk.model.dto.StayBalance;
 import com.staydesk.model.dto.ReservationEstimateResponse;
 import com.staydesk.model.request.AssignRoomRequest;
 import com.staydesk.model.request.CheckInRequest;
+import com.staydesk.model.request.CollectPaymentRequest;
 import com.staydesk.model.request.CreateMultiRoomReservationRequest;
 import com.staydesk.model.request.CreateReservationRequest;
 import com.staydesk.model.request.ExtendStayRequest;
@@ -85,9 +87,23 @@ public class ReservationController {
         return reservationRepository.findAll();
     }
 
-    @GetMapping("/unsettled")
-    public List<Reservation> getUnsettledWalkIns() {
-        return reservationRepository.findUnsettledWalkIn();
+    /** Booked or checked-in reservations whose folio still owes money (#355). */
+    @GetMapping("/owing")
+    public List<Reservation> getOwing() {
+        return reservationRepository.findOwing();
+    }
+
+    /** What the stay totals, what's been paid, and what's still owed (#355). */
+    @GetMapping("{id}/balance")
+    public StayBalance getBalance(@PathVariable Integer id) {
+        return reservationService.balance(id);
+    }
+
+    /** A payment toward what the stay owes: all of it, or part when an amount is given (#355). */
+    @PostMapping("{id}/collect-payment")
+    public StayBalance collectPayment(@PathVariable Integer id, @Valid @RequestBody CollectPaymentRequest request) {
+        LOGGER.info("Collecting a {} payment toward reservation {}", request.method(), id);
+        return reservationService.collectPayment(id, request.paymentSource(), request.amount());
     }
 
     /** Who did what to this reservation and its folio, oldest first (#507). */
