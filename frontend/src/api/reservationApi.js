@@ -116,3 +116,8 @@ export function createMultiRoomReservation(payload) {
 export function getUnsettledReservations() {
     return api.get('/reservations/unsettled')
 }
+
+// Who did what to a reservation and its folio, oldest first (#507).
+export function getReservationHistory(id) {
+    return api.get(`/reservations/${id}/history`)
+}

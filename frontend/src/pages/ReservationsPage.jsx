@@ -10,6 +10,7 @@ import { getFolioByReservationId } from "../api/folioApi"
 import CheckInPaymentModal from "../components/CheckInPaymentModal"
 import FolioModal from "../components/FolioModal"
 import DoorCodeModal from "../components/DoorCodeModal"
+import ReservationHistoryModal from "../components/reservation/ReservationHistoryModal"
 import { useAuth } from "../contexts/AuthContext"
 import DeleteReservationModal from "../components/DeleteReservationModal"
 import ConfirmDialog from "../components/ConfirmDialog"
@@ -39,6 +40,7 @@ function ReservationsPage() {
     const [reviewFolioId, setReviewFolioId] = useState(null)
     const [reviewReservationId, setReviewReservationId] = useState(null)
     const [doorCodeTarget, setDoorCodeTarget] = useState(null)
+    const [historyTarget, setHistoryTarget] = useState(null)
     const [deleteTarget, setDeleteTarget] = useState(null)
     const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', roomId: '', guestName: '', confirmationCode: '', status: '' })
     const [error, setError] = useState(null)
@@ -352,6 +354,7 @@ function ReservationsPage() {
                                     {res.status === 'CHECKED_OUT' && (
                                         <button onClick={() => handleViewFolio(res.id)} className="text-sm font-medium text-muted hover:text-green">View Folio</button>
                                     )}
+                                    <button onClick={() => setHistoryTarget(res.id)} className="text-sm font-medium text-muted hover:text-green">History</button>
                                     {canDeleteReservation && (res.status === 'CANCELLED' || res.status === 'CHECKED_OUT' || res.status === 'NO_SHOW') && (
                                         <button onClick={() => setDeleteTarget(res)} className="text-sm font-medium text-muted hover:text-green">Delete</button>
                                     )}
@@ -368,6 +371,14 @@ function ReservationsPage() {
 
             {reviewFolioId != null && (
                 <FolioModal folioId={reviewFolioId} reservationId={reviewReservationId} onClose={() => setReviewFolioId(null)} onPaid={fetchReservations} />
+            )}
+
+            {historyTarget != null && (
+                <ReservationHistoryModal
+                    reservationId={historyTarget}
+                    roomNumberById={Object.fromEntries(rooms.map(r => [r.id, r.roomNumber]))}
+                    onClose={() => setHistoryTarget(null)}
+                />
             )}
 
             {doorCodeTarget != null && (
