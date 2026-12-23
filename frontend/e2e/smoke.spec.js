@@ -15,6 +15,16 @@ test('a walk-in books tonight and is checked in to a room', async ({ page }) => 
     await expect(history.getByText('Booked', { exact: true })).toBeVisible()
     await expect(history.getByText(/^Checked in/)).toBeVisible()
     await expect(history.getByText(/^by Smoke Tests/).first()).toBeVisible()
+    await history.getByRole('button', { name: 'Close', exact: true }).click()
+
+    // The Dashboard offers the same actions as the list (#532): open the guest from Occupancy.
+    await page.goto('/')
+    await page.getByRole('button', { name: /Occupancy/ }).click()
+    await page.getByRole('dialog').getByRole('button', { name: new RegExp(`${guest.firstName} ${guest.lastName}`, 'i') }).click()
+    const summary = page.getByRole('dialog')
+    await expect(summary.getByRole('button', { name: 'Add Extras', exact: true })).toBeVisible()
+    await summary.getByRole('button', { name: 'History', exact: true }).click()
+    await expect(page.getByRole('dialog').getByText(/^Checked in/)).toBeVisible()
 })
 
 test('an extra added to a checked-in guest is owed until it\'s collected', async ({ page }) => {

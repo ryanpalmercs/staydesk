@@ -1,9 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import ReservationModal from './ReservationModal'
+import NewReservationModal from './NewReservationModal'
 
-vi.mock('../api/reservationApi', () => ({
+vi.mock('../../api/reservationApi', () => ({
     assignRoom: vi.fn(),
     createReservation: vi.fn(),
     createMultiRoomReservation: vi.fn(),
@@ -14,29 +14,29 @@ vi.mock('../api/reservationApi', () => ({
     payFullStayNowTerminal: vi.fn(),
     updateReservation: vi.fn()
 }))
-vi.mock('../api/roomTypeApi', () => ({
+vi.mock('../../api/roomTypeApi', () => ({
     getRoomTypes: vi.fn(),
     getUnavailableRoomTypeIds: vi.fn()
 }))
-vi.mock('../api/roomApi', () => ({
+vi.mock('../../api/roomApi', () => ({
     getRoom: vi.fn()
 }))
-vi.mock('../api/guestApi', () => ({
+vi.mock('../../api/guestApi', () => ({
     createGuest: vi.fn(),
     getGuests: vi.fn(),
     updateGuest: vi.fn()
 }))
-vi.mock('../api/folioApi', () => ({
+vi.mock('../../api/folioApi', () => ({
     getFolioByReservationId: vi.fn(),
     addFolioItem: vi.fn()
 }))
-vi.mock('../api/featureFlagsApi', () => ({
+vi.mock('../../api/featureFlagsApi', () => ({
     getFeatureFlags: vi.fn()
 }))
-vi.mock('../api/extrasApi', () => ({
+vi.mock('../../api/extrasApi', () => ({
     getExtras: vi.fn()
 }))
-vi.mock('../api/settingsApi', () => ({
+vi.mock('../../api/settingsApi', () => ({
     getPropertySetting: vi.fn()
 }))
 // ReservationModal renders PaymentMethodStep (for the payment step of the booking flow), which
@@ -44,7 +44,7 @@ vi.mock('../api/settingsApi', () => ({
 // src/lib/supabase.js via baseApi.js. supabase.js calls createClient() at module load time, which
 // throws immediately in Vitest since VITE_SUPABASE_URL isn't set there - so this mock is required
 // even though this suite never directly calls a posDeviceApi function itself.
-vi.mock('../api/posDeviceApi', () => ({
+vi.mock('../../api/posDeviceApi', () => ({
     getPosDevices: vi.fn(),
     getPosDeviceConfig: vi.fn(),
     checkPosDeviceHealth: vi.fn()
@@ -54,7 +54,7 @@ vi.mock('../api/posDeviceApi', () => ({
 // present in jsdom) and is awkward to drive from a test. Stubbed here so this suite can test
 // ReservationModal's own submit/validation logic in isolation - the calendar widget itself is a
 // separate concern from the booking-flow regression this suite exists to catch.
-vi.mock('./ReservationDatePicker', () => ({
+vi.mock('../ReservationDatePicker', () => ({
     default: ({ onRangeSelected }) => {
         const today = new Date()
         const tomorrow = new Date(today)
@@ -73,14 +73,14 @@ vi.mock('./ReservationDatePicker', () => ({
     }
 }))
 
-import { createReservation } from '../api/reservationApi'
-import { getReservationEstimateWithExtras } from '../api/reservationApi'
-import { getRoomTypes, getUnavailableRoomTypeIds } from '../api/roomTypeApi'
-import { getGuests, updateGuest } from '../api/guestApi'
-import { getFeatureFlags } from '../api/featureFlagsApi'
-import { getExtras } from '../api/extrasApi'
-import { getPropertySetting } from '../api/settingsApi'
-import { getPosDevices, getPosDeviceConfig } from '../api/posDeviceApi'
+import { createReservation } from '../../api/reservationApi'
+import { getReservationEstimateWithExtras } from '../../api/reservationApi'
+import { getRoomTypes, getUnavailableRoomTypeIds } from '../../api/roomTypeApi'
+import { getGuests, updateGuest } from '../../api/guestApi'
+import { getFeatureFlags } from '../../api/featureFlagsApi'
+import { getExtras } from '../../api/extrasApi'
+import { getPropertySetting } from '../../api/settingsApi'
+import { getPosDevices, getPosDeviceConfig } from '../../api/posDeviceApi'
 
 const GUEST = { id: 7, name: 'Jane Doe', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com', phoneNumber: '5551234567', flagged: false }
 const ROOM_TYPES = [
@@ -88,7 +88,7 @@ const ROOM_TYPES = [
     { id: 2, name: 'Double Full', availableCount: 1 }
 ]
 
-describe('ReservationModal - new walk-in reservation', () => {
+describe('NewReservationModal - new walk-in reservation', () => {
     beforeEach(() => {
         getRoomTypes.mockResolvedValue({ data: ROOM_TYPES })
         getGuests.mockResolvedValue({ data: [GUEST] })
@@ -109,7 +109,7 @@ describe('ReservationModal - new walk-in reservation', () => {
     })
 
     async function fillOutAndSubmitBookingForm(user) {
-        render(<ReservationModal reservation={null} onSaved={vi.fn()} onClose={vi.fn()} />)
+        render(<NewReservationModal onSaved={vi.fn()} onClose={vi.fn()} />)
 
         await user.click(await screen.findByText('JANE DOE'))
         await user.click(await screen.findByRole('button', { name: 'Continue' }))
@@ -151,7 +151,7 @@ describe('ReservationModal - new walk-in reservation', () => {
         updateGuest.mockResolvedValue({ data: legacyRegularGuest })
 
         const user = userEvent.setup()
-        render(<ReservationModal reservation={null} onSaved={vi.fn()} onClose={vi.fn()} />)
+        render(<NewReservationModal onSaved={vi.fn()} onClose={vi.fn()} />)
 
         await user.click(await screen.findByText('JANE DOE'))
 
