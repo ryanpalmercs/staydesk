@@ -7,17 +7,6 @@ import Stepper from "./reservation/Stepper"
 
 const MAX_QUANTITY = 10
 
-// Posts an extra to a checked-in stay's folio, returning the message to show. Used by Edit.
-export async function addExtraToFolio(folioId, extra, quantity) {
-    if (!folioId) return null
-    try {
-        await addFolioItem(folioId, extra.id, quantity)
-        return `Added ${extra.name}${quantity > 1 ? ` x${quantity}` : ''}.`
-    } catch (err) {
-        return err.response?.status === 409 ? 'Folio is closed.' : 'Failed to add item.'
-    }
-}
-
 function quoteLineText(line) {
     const each = displayPrice(line.unitPrice)
     const count = line.quantity > 1 ? ` × ${line.quantity}` : ''

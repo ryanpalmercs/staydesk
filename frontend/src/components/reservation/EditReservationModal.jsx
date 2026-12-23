@@ -1,15 +1,12 @@
 import { useEffect, useState } from "react"
 import { updateReservation } from "../../api/reservationApi"
 import { getRoom } from "../../api/roomApi"
-import { getFolioByReservationId } from "../../api/folioApi"
-import { addExtraToFolio } from "../AddExtrasModal"
 import { formatGuestName } from "../../utils/guestName"
 import Modal from "../Modal"
 import MoveRoomModal from "../MoveRoomModal"
 import GuestStep from "./GuestStep"
 import PriceBreakdown from "./PriceBreakdown"
 import ManagerApprovalPrompt from "./ManagerApprovalPrompt"
-import ExtrasPicker from "./ExtrasPicker"
 import StayDetailsFields, { roomTypeLabel } from "./StayDetailsFields"
 import { serverMessage, useReservationData, useStayEstimate } from "./useReservationData"
 
@@ -29,14 +26,12 @@ function initialForm(reservation) {
 // works out the price. Only the stay's facts are sent.
 function EditReservationModal({ reservation, onSaved, onClose }) {
     const checkedIn = reservation.status === 'CHECKED_IN'
-    const { roomTypes, guests, reloadGuests, extras } = useReservationData({ loadExtras: checkedIn })
+    const { roomTypes, guests, reloadGuests } = useReservationData({ loadExtras: false })
 
     const [step, setStep] = useState('form')
     const [initial] = useState(() => initialForm(reservation))
     const [form, setForm] = useState(initial)
     const [assignedRoom, setAssignedRoom] = useState(null)
-    const [folioId, setFolioId] = useState(null)
-    const [showExtras, setShowExtras] = useState(false)
     const [dateLeftInset, setDateLeftInset] = useState(0)
     const [error, setError] = useState(null)
     const [saving, setSaving] = useState(false)
@@ -46,19 +41,12 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
         if (reservation.roomId != null) {
             getRoom(reservation.roomId).then(res => setAssignedRoom(res.data)).catch(() => setAssignedRoom(null))
         }
-        if (checkedIn) {
-            getFolioByReservationId(reservation.id).then(res => setFolioId(res.data.id))
-        }
-    }, [reservation.id, reservation.roomId, checkedIn])
+    }, [reservation.id, reservation.roomId])
 
     const guest = guests.find(g => g.id === Number(form.guestId))
     const guestCount = form.adults + form.children
     const isDirty = JSON.stringify(form) !== JSON.stringify(initial)
     const estimate = useStayEstimate({ checkInDate: form.checkInDate, checkOutDate: form.checkOutDate, guestCount, guestId: form.guestId })
-
-    function addExtraNow(extra, quantity) {
-        return addExtraToFolio(folioId, extra, quantity)
-    }
 
     async function handleSubmit(e) {
         e.preventDefault()
@@ -171,17 +159,7 @@ function EditReservationModal({ reservation, onSaved, onClose }) {
                                 onDateLeftInsetChange={setDateLeftInset}
                                 guest={guest}
                                 showGuestNotes
-                            >
-                                {checkedIn && (
-                                    <div className="flex justify-end" style={{ paddingRight: dateLeftInset }}>
-                                        <button type="button" onClick={() => setShowExtras(!showExtras)} className="btn btn-secondary !py-2 !px-3 !text-sm">
-                                            {showExtras ? 'Hide Extras' : 'Add Extras'}
-                                        </button>
-                                    </div>
-                                )}
-
-                                {checkedIn && showExtras && <ExtrasPicker extras={extras} onAddNow={addExtraNow} />}
-                            </StayDetailsFields>
+                            />
                         </div>
 
                         <div className="flex flex-col gap-3 px-6 py-4 border-t border-tan flex-shrink-0">
