@@ -1,5 +1,6 @@
 package com.staydesk.service
 
+import com.staydesk.model.request.PaperStayRequest
 import com.staydesk.exception.CardPresentRecordOnlyDisabledException
 import com.staydesk.exception.DateConflictException
 import com.staydesk.exception.InvalidReservationException
@@ -21,11 +22,9 @@ import com.staydesk.model.Reservation
 import com.staydesk.model.ReusablePaymentCredential
 import com.staydesk.model.Room
 import com.staydesk.model.RoomType
-import com.staydesk.model.request.BacklogCheckInRequest
 import com.staydesk.model.request.CreateMultiRoomReservationRequest
 import com.staydesk.provider.ProviderFactory
 import com.staydesk.repository.*
-import com.staydesk.security.PiiCipher
 import com.staydesk.reservation.StayCharges
 import com.staydesk.reservation.pricing.CurrentRulesStayPricing
 import com.staydesk.reservation.pricing.StayPricing
@@ -65,7 +64,6 @@ class ReservationServiceSpec extends Specification {
     ProviderFactory providerFactory = Mock()
     PosDeviceRepository posDeviceRepository = Mock()
     PaymentCredentialService paymentCredentialService = Mock()
-    PiiCipher piiCipher = Mock()
     ReusablePaymentCredentialRepository reusablePaymentCredentialRepository = Mock()
     HousekeepingService housekeepingService = Mock()
 
@@ -96,19 +94,38 @@ class ReservationServiceSpec extends Specification {
     @Subject
     ReservationService reservationService = new ReservationService(reservationRepository, roomRepository, roomTypeRepository,
             roomTypeAvailabilityRepository, folioRepository, stayPricing, stayCharges, paymentService, folioService,
-            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, piiCipher, managerApprovalService, clock)
+            guestRepository, smsService, emailService, providerFactory, paymentSourceResolver, managerApprovalService, clock)
 
     // Spock matches setup() stubs before a test's given: stubs, so these defaults read fields a
     // test can set instead of being fixed values.
     List<RateOverride> activeOverrides = []
     BigDecimal perNightExtras = BigDecimal.ZERO
 
+    // What the guest has paid toward folio 9. The balance calls are derived from it, as the real
+    // PaymentService does, so they always agree (PaymentServiceSpec covers the real arithmetic).
+    BigDecimal paid = BigDecimal.ZERO
+
+    // When set, an edit's repricing posts the stay at its new price (the real pricing rules, plus
+    // per-night extras) instead of handing back the folio unchanged.
+    boolean repriceToNewPrice = false
+
     def setup() {
         rateOverrideRepository.findOverlapping(*_) >> { activeOverrides }
         stayCharges.perNightExtrasPerNight(_) >> { perNightExtras }
         // Repricing hands back the reservation's folio as the test stubbed it.
         stayCharges.reprice(_) >> { Reservation r -> onReprice(r) }
-        stayCharges.repriceIfActive(_) >> { Reservation r -> Optional.ofNullable(folioOf(r)) }
+        stayCharges.repriceIfActive(_) >> { Reservation r -> Optional.ofNullable(repriceToNewPrice ? pricedFolio(r) : folioOf(r)) }
+        paymentService.amountPaid(_) >> { paid }
+        paymentService.hasPaid(_) >> { paid.signum() > 0 }
+        paymentService.balanceDue(_) >> { Folio f -> (f.total() - paid).max(BigDecimal.ZERO) }
+        paymentService.overpayment(_) >> { Folio f -> (paid - f.total()).max(BigDecimal.ZERO) }
+    }
+
+    /** Folio 9 with this stay posted at its current price. */
+    private Folio pricedFolio(Reservation r) {
+        long nights = java.time.temporal.ChronoUnit.DAYS.between(r.checkInDate(), r.checkOutDate())
+        BigDecimal total = stayPricing.quote(StayRequest.of(r)).total() + perNightExtras * nights
+        new Folio(9, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
     }
 
     Closure<Folio> onReprice = { Reservation r -> folioOf(r) }
@@ -150,11 +167,6 @@ class ReservationServiceSpec extends Specification {
                 status, null, null, rateType, 1, channel, false, LocalDateTime.now(), LocalDateTime.now(), "123456", null)
     }
 
-    private static BacklogCheckInRequest backlogRequest(String email = null, String phoneNumber = null) {
-        new BacklogCheckInRequest(5, "James", "Reece", email, phoneNumber,
-                LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 28), null, null)
-    }
-
     private static Guest legacyPricedGuest(BigDecimal legacyAmount = BigDecimal.valueOf(50), Rate.RateType legacyRateType = Rate.RateType.NIGHTLY) {
         new Guest(7, new EncryptedString("James"), new EncryptedString("Reece"), new EncryptedString("james@example.com"),
                 "hash", new EncryptedString("5551234567"), "hash", false, false, null, null, null, false,
@@ -188,7 +200,9 @@ class ReservationServiceSpec extends Specification {
                 LocalDateTime.now(), LocalDateTime.now(), "123456", null)
         reservationRepository.findById(1) >> Optional.of(existing)
         folioRepository.findById(9) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> paid
+        this.paid = paid ? folio.total() : BigDecimal.ZERO
+        repriceToNewPrice = true
+        reservationRepository.save(_) >> { Reservation r -> r }
         roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
         roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
@@ -201,174 +215,6 @@ class ReservationServiceSpec extends Specification {
         new Reservation(r.id(), r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(), r.checkOutDate(), r.status(),
                 r.checkedInAt(), r.checkedOutAt(), r.rateType(), guestCount, r.channel(), r.legalHold(), r.createdAt(), r.updatedAt(),
                 r.confirmationCode(), r.specialRequests())
-    }
-
-    def "backlogCheckIn creates a placeholder guest, then a CHECKED_IN reservation and its folio, with no payment activity"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def savedGuest = new Guest(9, new EncryptedString("James"), new EncryptedString("Reece"),
-                new EncryptedString("backlog@placeholder"), "hashed-placeholder-email", new EncryptedString("0000000000"),
-                "hashed-placeholder-phone", false, false, null, null, null, false, false, null, Rate.RateType.NIGHTLY, false,
-                Guest.GuestType.INDIVIDUAL, "", LocalDateTime.now(), LocalDateTime.now())
-        def savedFolio = new Folio(20, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, LocalDateTime.now(), LocalDateTime.now())
-        def savedReservation = new Reservation(11, 20, 9, 5, 2, LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 28),
-                Reservation.ReservationStatus.CHECKED_IN, LocalDate.of(2026, 8, 21).atTime(15, 0), null,
-                Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, LocalDateTime.now(), LocalDateTime.now(), "123456", null)
-
-        roomRepository.findById(5) >> Optional.of(room)
-        piiCipher.hash(_) >> "hashed-placeholder-email"
-        guestRepository.findByEmailHash("hashed-placeholder-email") >> Optional.empty()
-        reservationRepository.existsByConfirmationCode(_) >> false
-        reservationRepository.findOverlapping(5, _, _) >> []
-
-        when:
-        def result = reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        1 * guestRepository.save({ Guest g ->
-            g.firstName().value() == "James" && g.lastName().value() == "Reece" &&
-                    g.phoneNumber().value() == "0000000000" && !g.smsConsent()
-        }) >> savedGuest
-        1 * folioRepository.save({ Folio f ->
-            f.status() == Folio.FolioStatus.OPEN && f.total().compareTo(BigDecimal.ZERO) == 0
-        }) >> savedFolio
-        1 * reservationRepository.save({ Reservation r ->
-            r.folioId() == 20 && r.guestId() == 9 && r.roomId() == 5 && r.roomTypeId() == 2 &&
-                    r.status() == Reservation.ReservationStatus.CHECKED_IN && r.checkedInAt() != null &&
-                    r.checkedOutAt() == null && r.rateType() == Rate.RateType.NIGHTLY && r.guestCount() == 1 &&
-                    r.channel() == Reservation.Channel.WALK_IN
-        }) >> savedReservation
-        0 * paymentService._
-        result.status() == Reservation.ReservationStatus.CHECKED_IN
-    }
-
-    def "backlogCheckIn reuses an existing guest found by email hash instead of creating a new one"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def existingGuest = new Guest(3, new EncryptedString("James"), new EncryptedString("Reece"),
-                new EncryptedString("james@example.com"), "hashed-real-email", new EncryptedString("5551234567"),
-                "hashed-real-phone", true, false, null, null, null, false, false, null, Rate.RateType.NIGHTLY, false,
-                Guest.GuestType.INDIVIDUAL, "", LocalDateTime.now(), LocalDateTime.now())
-
-        roomRepository.findById(5) >> Optional.of(room)
-        piiCipher.hash("james@example.com") >> "hashed-real-email"
-        guestRepository.findByEmailHash("hashed-real-email") >> Optional.of(existingGuest)
-        reservationRepository.existsByConfirmationCode(_) >> false
-        reservationRepository.findOverlapping(5, _, _) >> []
-        reservationRepository.save(_) >> { Reservation r -> r }
-        folioRepository.save(_) >> { Folio f -> f }
-
-        when:
-        def result = reservationService.backlogCheckIn(backlogRequest("James@Example.com"))
-
-        then:
-        0 * guestRepository.save(_)
-        result.guestId() == 3
-    }
-
-    def "backlogCheckIn throws RoomNotFoundException when the room doesn't exist"() {
-        given:
-        roomRepository.findById(5) >> Optional.empty()
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomNotFoundException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws RoomUnavailableException when the room is in MAINTENANCE"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.MAINTENANCE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        roomRepository.findById(5) >> Optional.of(room)
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomUnavailableException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws RoomUnavailableException when the room has an overlapping reservation for those dates"() {
-        given:
-        def room = new Room(5, 26, 2, Room.RoomStatus.AVAILABLE, null, null, LocalDateTime.now(), LocalDateTime.now())
-        def conflicting = new Reservation(9, 99, 3, 5, 2, LocalDate.of(2026, 8, 20), LocalDate.of(2026, 8, 25),
-                Reservation.ReservationStatus.CHECKED_IN, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN,
-                false, LocalDateTime.now(), LocalDateTime.now(), "111222", null)
-        roomRepository.findById(5) >> Optional.of(room)
-        reservationRepository.findOverlapping(5, LocalDate.of(2026, 8, 28), LocalDate.of(2026, 8, 21)) >> [conflicting]
-
-        when:
-        reservationService.backlogCheckIn(backlogRequest())
-
-        then:
-        thrown(RoomUnavailableException)
-        0 * guestRepository.save(_)
-        0 * reservationRepository.save(_)
-    }
-
-    def "backlogCheckIn throws InvalidReservationException when checkOutDate is not after checkInDate"() {
-        given:
-        def request = new BacklogCheckInRequest(5, "James", "Reece", null, null,
-                LocalDate.of(2026, 8, 21), LocalDate.of(2026, 8, 21), null, null)
-
-        when:
-        reservationService.backlogCheckIn(request)
-
-        then:
-        thrown(InvalidReservationException)
-        0 * roomRepository.findById(_)
-    }
-
-    def "syncBacklogFolios reprices each CHECKED_IN reservation's open folio and reports it"() {
-        given:
-        def checkedIn = reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN)
-        def confirmed = new Reservation(2, 10, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false,
-                LocalDateTime.now(), LocalDateTime.now(), "654321", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
-        reservationRepository.findAll() >> [checkedIn, confirmed]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        1 * stayCharges.repriceIfActive(checkedIn) >> Optional.of(folio)
-        0 * stayCharges.repriceIfActive(confirmed)
-        0 * paymentService._
-        result.syncedCount() == 1
-        result.confirmationCodes() == ["123456"]
-    }
-
-    def "syncBacklogFolios doesn't report a reservation whose folio couldn't be repriced"() {
-        given:
-        def res = reservation(Reservation.ReservationStatus.CHECKED_IN, Reservation.Channel.WALK_IN)
-        reservationRepository.findAll() >> [res]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        1 * stayCharges.repriceIfActive(res) >> Optional.empty()
-        result.syncedCount() == 0
-        result.confirmationCodes() == []
-    }
-
-    def "syncBacklogFolios ignores reservations that aren't CHECKED_IN"() {
-        given:
-        reservationRepository.findAll() >> [reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE)]
-
-        when:
-        def result = reservationService.syncBacklogFolios()
-
-        then:
-        0 * folioRepository.getFolioByReservationId(_)
-        0 * folioService.postCharge(*_)
-        result.syncedCount() == 0
     }
 
     def "updateReservation takes only the stay's facts from the request and reprices with the tier derived from the nights"() {
@@ -458,13 +304,13 @@ class ReservationServiceSpec extends Specification {
         given:
         def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.WALK_IN, Rate.RateType.NIGHTLY)
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(315), null, LocalDateTime.now(), LocalDateTime.now())
+        folioRepository.findById(9) >> Optional.of(folio)
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now())
 
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         reservationService.payFullStayNow(1, new PaymentSource.Card("token-1"))
@@ -480,13 +326,14 @@ class ReservationServiceSpec extends Specification {
         given:
         def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.WALK_IN, Rate.RateType.NIGHTLY)
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
+        folioRepository.findById(9) >> Optional.of(folio)
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now())
 
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         reservationService.payFullStayNow(1, new PaymentSource.Card("token-1"))
@@ -514,6 +361,7 @@ class ReservationServiceSpec extends Specification {
         given:
         def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.WALK_IN, Rate.RateType.NIGHTLY)
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(315), null, LocalDateTime.now(), LocalDateTime.now())
+        folioRepository.findById(9) >> Optional.of(folio)
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now())
         def device = new PosDevice(6, "dev-token-1", "Front Desk", null, LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now())
 
@@ -522,7 +370,6 @@ class ReservationServiceSpec extends Specification {
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         reservationService.payFullStayNow(1, new PaymentSource.Terminal(6))
@@ -538,6 +385,7 @@ class ReservationServiceSpec extends Specification {
         given:
         def res = reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.WALK_IN, Rate.RateType.NIGHTLY)
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
+        folioRepository.findById(9) >> Optional.of(folio)
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now())
         def device = new PosDevice(6, "dev-token-1", "Front Desk", null, LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now())
 
@@ -546,7 +394,7 @@ class ReservationServiceSpec extends Specification {
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         guestRepository.findById(7) >> Optional.empty()
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         reservationService.payFullStayNow(1, new PaymentSource.Terminal(6))
@@ -563,7 +411,6 @@ class ReservationServiceSpec extends Specification {
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(315), null, LocalDateTime.now(), LocalDateTime.now())
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         def result = reservationService.estimateCheckInCharge(1)
@@ -579,13 +426,13 @@ class ReservationServiceSpec extends Specification {
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = folio.total()
 
         when:
         def result = reservationService.estimateCheckInCharge(1)
 
         then:
-        result.total().compareTo(BigDecimal.valueOf(240)) == 0
+        result.total().compareTo(BigDecimal.ZERO) == 0   // nothing left for check-in to charge
         !result.roomChargeDue()
     }
 
@@ -595,7 +442,6 @@ class ReservationServiceSpec extends Specification {
         def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(240), null, LocalDateTime.now(), LocalDateTime.now())
         reservationRepository.findById(1) >> Optional.of(res)
         folioRepository.getFolioByReservationId(1) >> Optional.of(folio)
-        paymentService.isRoomPaymentSettled(9) >> false
 
         when:
         def result = reservationService.estimateCheckInCharge(1)
@@ -898,12 +744,11 @@ class ReservationServiceSpec extends Specification {
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
         def res2 = new Reservation(2, 9, 7, 4, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123457", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(160), null, now, now)
+        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(480), null, now, now)   // both stays' nights
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), now, now)
 
         folioRepository.findById(9) >> Optional.of(folio)
         reservationRepository.findByFolioId(9) >> [res1, res2]
-        paymentService.isRoomPaymentSettled(9) >> false
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         guestRepository.findById(7) >> Optional.empty()
@@ -924,14 +769,13 @@ class ReservationServiceSpec extends Specification {
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
         def res2 = new Reservation(2, 9, 7, 4, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123457", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(160), null, now, now)
+        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.valueOf(480), null, now, now)   // both stays' nights
         def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), now, now)
         def device = new PosDevice(6, "dev-token-1", "Front Desk", null, now, now, now)
 
         posDeviceRepository.findById(6) >> Optional.of(device)
         folioRepository.findById(9) >> Optional.of(folio)
         reservationRepository.findByFolioId(9) >> [res1, res2]
-        paymentService.isRoomPaymentSettled(9) >> false
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
         folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         guestRepository.findById(7) >> Optional.empty()
@@ -944,56 +788,57 @@ class ReservationServiceSpec extends Specification {
         result.id() == 9
     }
 
-    def "settleWalkInStay prices an 11-night WEEKLY_7 stay via cumulative-rounding tiering, not a flat per-period multiply"() {
-        // Regression test for #472: estimateStayAmount used to multiply the base rate by
-        // nights/7 via integer division (11/7 = 1 period -> $362.70), instead of correctly tiering
-        // via sumNightlyRateAmounts (-> $569.96, same figure the estimateTotal preview already got
-        // right). This proves settlement now uses the same correct calculation as every other path.
-        given:
-        def now = LocalDateTime.now()
-        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 12),
-                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.WEEKLY_7, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, now, now)
-        def rate = new Rate(1, "WEEKLY_7", 1, BigDecimal.valueOf(362.70), now, now)
+    // How a stay is priced (tiers, cumulative rounding, regular guests, overrides) is covered in
+    // CurrentRulesStayPricingSpec. Settling charges what's on the folio, whatever priced it.
 
-        folioRepository.findById(9) >> Optional.of(folio)
+    def "settleWalkInStay charges what's on the folio, such as a paper-stay price, not a fresh price"() {
+        given: "the rules would price this 2-night stay at 160, but the folio carries the 150 the guest was charged"
+        def now = LocalDateTime.now()
+        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
+        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 150.00, null, now, now))
         reservationRepository.findByFolioId(9) >> [res]
-        paymentService.isRoomPaymentSettled(9) >> false
-        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.WEEKLY_7, 1) >> Optional.of(rate)
-        folioService.estimateWithTax(_) >> { BigDecimal base -> base }
         guestRepository.findById(7) >> Optional.empty()
 
         when:
         reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
 
         then:
-        1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(569.96)) == 0 }, _, "token-1", null)
+        1 * paymentService.chargeFullStay({ it.id() == 9 }, 150.00, _, "token-1", null)
     }
 
-    def "settleWalkInStay charges a Regular Guest the tiered base rate, ignoring an active seasonal override"() {
+    def "settleWalkInStay charges only what's still owed after a partial payment"() {
         given:
         def now = LocalDateTime.now()
-        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
+        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 4),
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
-        def folio = new Folio(9, Folio.FolioStatus.OPEN, BigDecimal.ZERO, null, now, now)
-        def rate = new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), now, now)
-        def override = new RateOverride(3, "NIGHTLY", 1, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
-                BigDecimal.valueOf(200), "Surge weekend", now, now)
-
-        folioRepository.findById(9) >> Optional.of(folio)
+        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 240.00, null, now, now))
         reservationRepository.findByFolioId(9) >> [res]
-        paymentService.isRoomPaymentSettled(9) >> false
-        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(rate)
-        folioService.estimateWithTax(_) >> { BigDecimal base -> base }
-        guestRepository.findById(7) >> Optional.of(regularGuest())
-        activeOverrides = [override]
+        guestRepository.findById(7) >> Optional.empty()
+        paid = 100.00
 
         when:
         reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
 
         then:
-        // 2 nights at the plain $80 base rate, not the $200 override
-        1 * paymentService.chargeFullStay({ it.id() == 9 }, { BigDecimal amt -> amt.compareTo(BigDecimal.valueOf(160)) == 0 }, _, "token-1", "james@example.com")
+        1 * paymentService.chargeFullStay({ it.id() == 9 }, 140.00, _, "token-1", null)
+    }
+
+    def "settleWalkInStay refuses a stay with nothing left to pay"() {
+        given:
+        def now = LocalDateTime.now()
+        def res = new Reservation(1, 9, 7, 3, 2, LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 3),
+                Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.WALK_IN, false, now, now, "123456", null)
+        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 160.00, null, now, now))
+        reservationRepository.findByFolioId(9) >> [res]
+        paid = 160.00
+
+        when:
+        reservationService.settleWalkInStay(9, new PaymentSource.Card("token-1"))
+
+        then:
+        thrown(StayAlreadySettledException)
+        0 * paymentService.chargeFullStay(*_)
     }
 
     def "estimateTotal uses the guest's legacy price when legacy pricing is enabled"() {
@@ -1204,7 +1049,7 @@ class ReservationServiceSpec extends Specification {
     def "updateReservation asks for a manager before shortening a paid booking"() {
         given:
         reservationRepository.findById(1) >> Optional.of(reservation(Reservation.ReservationStatus.CONFIRMED, Reservation.Channel.PHONE))
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = 240.00
 
         when:
         reservationService.updateReservation(1, stay(LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 12), Reservation.ReservationStatus.CONFIRMED))
@@ -1219,7 +1064,6 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findById(1) >> Optional.of(new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
                 LocalDateTime.now(), LocalDateTime.now(), "123456", null))
-        paymentService.isRoomPaymentSettled(9) >> false
         roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
         roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
@@ -1242,7 +1086,8 @@ class ReservationServiceSpec extends Specification {
         reservationRepository.findById(1) >> Optional.of(new Reservation(1, 9, 7, null, 2, LocalDate.of(2026, 7, 10), LocalDate.of(2026, 7, 13),
                 Reservation.ReservationStatus.CONFIRMED, null, null, Rate.RateType.NIGHTLY, 1, Reservation.Channel.PHONE, false,
                 LocalDateTime.now(), LocalDateTime.now(), "123456", null))
-        paymentService.isRoomPaymentSettled(9) >> true
+        paid = 240.00
+        folioRepository.findById(9) >> Optional.of(new Folio(9, Folio.FolioStatus.OPEN, 240.00, null, LocalDateTime.now(), LocalDateTime.now()))
         roomTypeRepository.findById(2) >> Optional.of(new RoomType(2, "QUEEN", 5, 0, false, LocalDateTime.now(), LocalDateTime.now()))
         roomTypeAvailabilityRepository.isAvailableForRange(2, _, _, 1) >> true
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
@@ -1271,7 +1116,7 @@ class ReservationServiceSpec extends Specification {
         then:
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
         1 * reservationRepository.save({ it.guestCount() == 1 }) >> { Reservation r -> r }
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(60)) == 0 }, BigDecimal.ZERO)
+        1 * paymentService.refund({ it.id() == 9 && it.total() == 240.00 }, { it.compareTo(BigDecimal.valueOf(60)) == 0 })
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "LOWER_STAY_TOTAL", 1, 9, { it.compareTo(BigDecimal.valueOf(60)) == 0 }, "guests 2 -> 1")
         saved.guestCount() == 1
     }
@@ -1288,10 +1133,8 @@ class ReservationServiceSpec extends Specification {
         def e = thrown(ApprovalRequiredException)
         e.message.contains("lowers what the guest paid")
         0 * managerApprovalService._
-        0 * reservationRepository.save(_)
-        0 * stayCharges.reprice(_)
-        0 * stayCharges.repriceIfActive(_)
-        0 * paymentService.refundReservationShare(*_)
+        // The edit was saved before asking; refusing throws and the transaction undoes it.
+        0 * paymentService.refund(*_)
     }
 
     def "a price-lowering edit to a paid stay changes nothing when the manager approval is refused"() {
@@ -1305,10 +1148,9 @@ class ReservationServiceSpec extends Specification {
         then:
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "9999") >> { throw new ManagerApprovalDeniedException() }
         thrown(ManagerApprovalDeniedException)
-        0 * reservationRepository.save(_)
-        0 * stayCharges.reprice(_)
-        0 * stayCharges.repriceIfActive(_)
-        0 * paymentService.refundReservationShare(*_)
+        // The edit was saved before asking; refusing throws and the transaction undoes it.
+        0 * managerApprovalService.record(*_)
+        0 * paymentService.refund(*_)
     }
 
     def "lowering an unpaid stay's total needs no approval"() {
@@ -1321,7 +1163,7 @@ class ReservationServiceSpec extends Specification {
 
         then:
         0 * managerApprovalService._
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
         1 * stayCharges.repriceIfActive({ it.guestCount() == 1 }) >> Optional.empty()
     }
 
@@ -1335,7 +1177,7 @@ class ReservationServiceSpec extends Specification {
 
         then:
         0 * managerApprovalService._
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
         saved.guestCount() == 2
     }
 
@@ -1347,28 +1189,28 @@ class ReservationServiceSpec extends Specification {
                 r.confirmationCode(), r.specialRequests())
     }
 
-    def "shortening a paid stay and changing its guest count is one approved save: approve, save, record, then refund the combined difference"() {
-        given: "a paid 7/10 - 7/13 stay for 2 (3 x 100) with a 25/night pet fee, edited to 1 guest checking out 7/12 (2 x 80)"
-        def folio = openFolio(BigDecimal.valueOf(300))
+    def "shortening a paid stay and changing its guest count is one approved save: save, approve, record, then refund the combined difference"() {
+        given: "a fully paid 7/10 - 7/13 stay for 2 (3 x 100, plus a 25/night pet fee: 375), edited to 1 guest checking out 7/12 (2 x 80 + 2 x 25: 210)"
+        def folio = openFolio(BigDecimal.valueOf(375))
         def existing = stubEditable(2, true, folio)
         perNightExtras = BigDecimal.valueOf(25)
 
         when:
         def saved = reservationService.updateReservation(1, edited(existing, 1, LocalDate.of(2026, 7, 12)), FRONT_DESK, "manager1", "1234")
 
-        then: "the PIN is checked once, before anything is saved"
-        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
-
         then: "both changes are saved together"
         1 * reservationRepository.save({ it.guestCount() == 1 && it.checkOutDate() == LocalDate.of(2026, 7, 12) }) >> { Reservation r -> r }
+
+        then: "the PIN is checked once (refusing would undo the save)"
+        1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
 
         then: "one approval is recorded, for the whole edit"
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, { it.compareTo(BigDecimal.valueOf(165)) == 0 },
                 { it.contains("guests 2 -> 1") && it.contains("2026-07-13") })
 
-        then: "the refund goes out last: (300 - 160) plus one night's pet fee, once"
-        1 * paymentService.refundReservationShare(folio, { it.compareTo(BigDecimal.valueOf(165)) == 0 }, BigDecimal.ZERO)
-        0 * paymentService.refundReservationShare(*_)
+        then: "the refund goes out last: the 165 paid beyond the new 210, once"
+        1 * paymentService.refund({ it.id() == 9 }, { it.compareTo(BigDecimal.valueOf(165)) == 0 })
+        0 * paymentService.refund(*_)
         0 * managerApprovalService.approve(*_)
 
         and:
@@ -1386,11 +1228,9 @@ class ReservationServiceSpec extends Specification {
         then:
         1 * managerApprovalService.approve(FRONT_DESK, "frontdesk", "0000") >> { throw new ManagerApprovalDeniedException() }
         thrown(ManagerApprovalDeniedException)
-        0 * reservationRepository.save(_)
-        0 * stayCharges.reprice(_)
-        0 * stayCharges.repriceIfActive(_)
+        // The edit was saved before asking; refusing throws and the transaction undoes it.
         0 * managerApprovalService.record(*_)
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
     }
 
     def "an approved shortening whose refund fails surfaces the failure instead of reporting success"() {
@@ -1399,7 +1239,7 @@ class ReservationServiceSpec extends Specification {
         def existing = stubEditable(2, true, folio)
         managerApprovalService.approve(*_) >> APPROVAL
         reservationRepository.save(_) >> { Reservation r -> r }
-        paymentService.refundReservationShare(*_) >> { throw new RuntimeException("Failed to refund reservation share for folio 9: declined") }
+        paymentService.refund(*_) >> { throw new RuntimeException("Failed to refund 60.00 on folio 9: declined") }
 
         when:
         reservationService.updateReservation(1, edited(existing, 2, LocalDate.of(2026, 7, 12)), FRONT_DESK, "manager1", "1234")
@@ -1431,7 +1271,6 @@ class ReservationServiceSpec extends Specification {
                 LocalDateTime.now(), LocalDateTime.now(), "123456", null)
         reservationRepository.findById(1) >> Optional.of(unpaidCheckedIn)
         folioRepository.findById(9) >> Optional.of(openFolio())
-        paymentService.isRoomPaymentSettled(9) >> false
         reservationRepository.findOverlapping(3, _, _) >> []
         rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, BigDecimal.valueOf(80), LocalDateTime.now(), LocalDateTime.now()))
         guestRepository.findById(7) >> Optional.empty()
@@ -1444,7 +1283,7 @@ class ReservationServiceSpec extends Specification {
         then:
         1 * managerApprovalService.approve(FRONT_DESK, "manager1", "1234") >> APPROVAL
         1 * managerApprovalService.record(APPROVAL, FRONT_DESK, "SHORTEN_STAY", 1, 9, BigDecimal.ZERO, _)
-        0 * paymentService.refundReservationShare(*_)
+        0 * paymentService.refund(*_)
         saved.checkOutDate() == LocalDate.of(2026, 7, 12)
     }
 
@@ -1463,5 +1302,131 @@ class ReservationServiceSpec extends Specification {
         result.nights()*.amount() == [80, 120]
         result.nights()*.basis() == ["BASE", "OVERRIDE:Fair week"]
         result.total() == 200
+    }
+
+    // ---------- paper stays ----------
+
+    /** A guest checked in on paper 7/10, leaving 7/14; today (the test clock) is 7/13. */
+    private static PaperStayRequest paperStay(BigDecimal paperTotal, PaperStayRequest.Payment payment, BigDecimal amountPaid = null,
+                                              LocalDate checkIn = LocalDate.of(2026, 7, 10), LocalDate checkOut = LocalDate.of(2026, 7, 14)) {
+        new PaperStayRequest(7, 5, checkIn, checkOut, 1, paperTotal, payment, amountPaid)
+    }
+
+    private Folio stubPaperStay(Room.RoomStatus roomStatus = Room.RoomStatus.AVAILABLE) {
+        def folio = new Folio(9, Folio.FolioStatus.OPEN, 320.00, null, LocalDateTime.now(), LocalDateTime.now())   // 4 nights x 80
+        guestRepository.findById(7) >> Optional.of(regularGuest())
+        roomRepository.findById(5) >> Optional.of(new Room(5, 26, 2, roomStatus, null, null, LocalDateTime.now(), LocalDateTime.now()))
+        reservationRepository.findOverlapping(5, _, _) >> []
+        rateRepository.findByRateTypeAndGuestCount(Rate.RateType.NIGHTLY, 1) >> Optional.of(new Rate(1, "NIGHTLY", 1, 80.00, LocalDateTime.now(), LocalDateTime.now()))
+        folioRepository.save(_) >> { Folio f -> new Folio(9, f.status(), f.total(), f.paidAt(), f.createdAt(), f.updatedAt()) }
+        reservationRepository.save(_) >> { Reservation r -> new Reservation(1, r.folioId(), r.guestId(), r.roomId(), r.roomTypeId(), r.checkInDate(),
+                r.checkOutDate(), r.status(), r.checkedInAt(), r.checkedOutAt(), r.rateType(), r.guestCount(), r.channel(), r.legalHold(),
+                r.createdAt(), r.updatedAt(), r.confirmationCode(), r.specialRequests()) }
+        onReprice = { Reservation r -> folio }
+        folio
+    }
+
+    private static Folio totalling(BigDecimal total) {
+        new Folio(9, Folio.FolioStatus.OPEN, total, null, LocalDateTime.now(), LocalDateTime.now())
+    }
+
+    def "a paper stay paid in full is checked in to its room at the paper price, with the payment recorded and nothing charged or sent"() {
+        given:
+        stubPaperStay()
+
+        when:
+        def saved = reservationService.recordPaperStay(paperStay(300.00, PaperStayRequest.Payment.PAID_IN_FULL))
+
+        then:
+        1 * stayCharges.setStayTotal({ it.id() == 1 }, 300.00) >> totalling(300.00)
+        1 * paymentService.recordPaymentOutsideSystem({ it.total() == 300.00 }, 1, 300.00)
+        0 * paymentService.chargeFullStay(*_)
+        0 * smsService._
+        0 * emailService._
+
+        and:
+        saved.status() == Reservation.ReservationStatus.CHECKED_IN
+        saved.roomId() == 5
+        saved.checkedInAt() == LocalDate.of(2026, 7, 10).atTime(15, 0)
+    }
+
+    def "without a paper price the stay keeps the system's price"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.PAID_IN_FULL))
+
+        then:
+        0 * stayCharges.setStayTotal(*_)
+        1 * paymentService.recordPaymentOutsideSystem({ it.total() == 320.00 }, 1, 320.00)
+    }
+
+    def "a partly paid paper stay records what was paid and leaves the rest owing"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(300.00, PaperStayRequest.Payment.PARTIAL, 120.00))
+
+        then:
+        1 * stayCharges.setStayTotal(_, 300.00) >> totalling(300.00)
+        1 * paymentService.recordPaymentOutsideSystem(_, 1, 120.00)
+    }
+
+    def "an unpaid paper stay records no payment"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID))
+
+        then:
+        0 * paymentService.recordPaymentOutsideSystem(*_)
+    }
+
+    def "a payment larger than the stay is refused"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.PARTIAL, 500.00))
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message.contains("more than the stay's total")
+        0 * paymentService.recordPaymentOutsideSystem(*_)
+    }
+
+    @Unroll
+    def "only a guest still staying can be entered (#checkIn to #checkOut, today 7/13)"() {
+        given:
+        stubPaperStay()
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID, null, checkIn, checkOut))
+
+        then:
+        def e = thrown(InvalidReservationException)
+        e.message.contains("still staying")
+        0 * reservationRepository.save(_)
+
+        where:
+        checkIn                    | checkOut
+        LocalDate.of(2026, 7, 14)  | LocalDate.of(2026, 7, 16)   // hasn't arrived yet
+        LocalDate.of(2026, 7, 10)  | LocalDate.of(2026, 7, 13)   // leaves today
+    }
+
+    def "a paper stay can't go in a room under maintenance or one already taken"() {
+        given:
+        stubPaperStay(Room.RoomStatus.MAINTENANCE)
+
+        when:
+        reservationService.recordPaperStay(paperStay(null, PaperStayRequest.Payment.UNPAID))
+
+        then:
+        def e = thrown(NoRoomAvailableException)
+        e.message.contains("maintenance")
+        0 * reservationRepository.save(_)
     }
 }

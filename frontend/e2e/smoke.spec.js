@@ -68,3 +68,33 @@ test('a phone booking for later is extended, gets another guest, and is cancelle
     await page.getByRole('button', { name: 'Yes, Cancel', exact: true }).click()
     await expect(card.getByText('Cancelled')).toBeVisible()
 })
+
+test('a guest still here from the paper days is entered, partly paid, and shows checked in', async ({ page }) => {
+    const guest = uniqueGuest()
+
+    await page.goto('/paper-stay')
+    await page.getByRole('button', { name: 'New Guest', exact: true }).click()
+    await page.getByPlaceholder('First name').fill(guest.firstName)
+    await page.getByPlaceholder('Last name').fill(guest.lastName)
+    await page.getByPlaceholder('Phone (10 digits)').fill(guest.phone)
+    await page.getByRole('button', { name: 'Add Guest', exact: true }).click()
+
+    const room = page.getByLabel('Room')
+    const roomNumber = await room.locator('option').nth(1).textContent()
+    await room.selectOption({ index: 1 })
+    await page.getByLabel('Checked in').fill(isoDate(-3))
+    await page.getByLabel('Checking out').fill(isoDate(2))
+    await expect(page.getByText(/System price: \$\d+\.\d{2}/)).toBeVisible()
+    await page.getByLabel(/Price charged on paper/).fill('250')
+    await page.getByLabel(/Paid part of it/).check()
+    await page.getByLabel('Amount paid').fill('100')
+    await expect(page.getByText('$150.00 will show as owing.')).toBeVisible()
+    await page.getByRole('button', { name: 'Enter Stay', exact: true }).click()
+
+    await expect(page.getByText(new RegExp(`Entered .* in ${roomNumber}`))).toBeVisible()
+
+    await page.goto('/reservations')
+    const card = reservationCard(page, guest)
+    await expect(card.getByText('Checked In')).toBeVisible()
+    await expect(card.getByText(roomNumber.trim(), { exact: true })).toBeVisible()
+})

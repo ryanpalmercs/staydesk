@@ -102,12 +102,11 @@ export function getCheckInEstimate(id) {
     return api.get(`/reservations/${id}/check-in-estimate`)
 }
 
-export function backlogCheckIn(payload) {
-    return api.post('/admin/reservations/backlog-check-in', payload)
-}
-
-export function syncBacklogFolios() {
-    return api.post('/admin/reservations/sync-folios')
+// A guest who checked in on paper and is still staying: { guestId, roomId, checkInDate,
+// checkOutDate, guestCount, paperTotal (or null for the system's price), payment:
+// 'PAID_IN_FULL' | 'UNPAID' | 'PARTIAL', amountPaid (for PARTIAL) }.
+export function recordPaperStay(payload) {
+    return api.post('/admin/reservations/paper-stay', payload)
 }
 
 export function createMultiRoomReservation(payload) {

@@ -14,40 +14,45 @@ function renderStep(props = {}) {
 }
 
 describe('GuestStep', () => {
-    it('confirms a returning guest and hands back their id', async () => {
+    it('opens on the guest list, since most guests are returning', async () => {
         const user = userEvent.setup()
         const { onChosen } = renderStep()
 
-        await user.click(screen.getByRole('button', { name: 'Returning Guest' }))
+        expect(screen.getByText('Select Guest')).toBeInTheDocument()
         await user.click(screen.getByText('JANE DOE'))
         await user.click(screen.getByRole('button', { name: 'Continue' }))
 
         expect(onChosen).toHaveBeenCalledWith(7)
     })
 
-    it('goes back from the guest list to the new/returning choice', async () => {
+    it('adds a guest who isn\'t on the list from the New Guest button', async () => {
         const user = userEvent.setup()
-        const { onExit } = renderStep()
+        renderStep()
 
-        await user.click(screen.getByRole('button', { name: 'Returning Guest' }))
-        await user.click(screen.getByRole('button', { name: 'Back' }))
+        await user.click(screen.getByRole('button', { name: 'New Guest' }))
 
-        expect(screen.getByText('New or Returning Guest?')).toBeInTheDocument()
-        expect(onExit).not.toHaveBeenCalled()
+        expect(screen.getByPlaceholderText('First name')).toBeInTheDocument()
     })
 
-    it('leaves the picker when Back is pressed on the list it started on (Change Guest)', async () => {
+    it('leaves the picker when Back is pressed on the list (Change Guest)', async () => {
         const user = userEvent.setup()
-        const { onExit } = renderStep({ start: 'guestList' })
+        const { onExit } = renderStep()
 
         await user.click(screen.getByRole('button', { name: 'Back' }))
 
         expect(onExit).toHaveBeenCalled()
     })
 
-    it('returns from New Guest to the list it was opened from', async () => {
+    it('offers no Back on the list when there\'s nothing to go back to (a new booking)', () => {
+        renderStep({ onExit: undefined })
+
+        expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    })
+
+    it('returns from New Guest to the list', async () => {
         const user = userEvent.setup()
-        renderStep({ start: 'guestList' })
+        renderStep()
 
         await user.click(screen.getByRole('button', { name: 'New Guest' }))
         await user.click(screen.getByRole('button', { name: 'Back' }))

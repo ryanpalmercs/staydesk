@@ -6,16 +6,17 @@ import { formatGuestName } from "../../utils/guestName"
 const EMPTY_GUEST = { firstName: '', lastName: '', email: '', phoneNumber: '', smsConsent: false, guestType: 'INDIVIDUAL' }
 
 const TITLES = {
-    choice: 'New or Returning Guest?',
     guestList: 'Select Guest',
     newGuest: 'New Guest',
     confirmGuest: 'Confirm Guest Information'
 }
 
-// Picking the guest for a reservation: new or returning, the guest list, adding a guest, and
-// confirming (with notes and contact edits). Calls onChosen(guestId) once a guest is confirmed or
-// created. "Back" out of the first screen calls onExit, so the caller decides where that goes.
-function GuestStep({ guests, reloadGuests, selectedGuestId, start = 'choice', onChosen, onExit, onCancel }) {
+// Picking the guest for a reservation. It opens on the guest list, since most guests are
+// returning, with a New Guest button for someone who isn't on it yet; then confirming (with
+// notes and contact edits). Calls onChosen(guestId) once a guest is confirmed or created. "Back"
+// out of the list calls onExit, and is only offered when the caller passes one (a new booking
+// has nothing to go back to).
+function GuestStep({ guests, reloadGuests, selectedGuestId, start = 'guestList', onChosen, onExit, onCancel }) {
     const [step, setStep] = useState(start)
     const [cameFrom, setCameFrom] = useState(start)
     const [pickedId, setPickedId] = useState(selectedGuestId ?? '')
@@ -47,17 +48,13 @@ function GuestStep({ guests, reloadGuests, selectedGuestId, start = 'choice', on
         setStep(next)
     }
 
-    // Back from the guest list returns to the new/returning choice, or out of the picker if the
-    // list is where it started. Back from New Guest returns to whichever screen opened it.
+    // Back from the guest list leaves the picker. Back from New Guest returns to the list, or
+    // leaves the picker if New Guest is where it opened.
     function back(from) {
-        if (from === 'guestList') {
-            start === 'guestList' ? onExit() : setStep('choice')
-        } else if (from === 'newGuest') {
-            if (cameFrom === 'guestList') {
-                setStep('guestList')
-            } else {
-                start === 'newGuest' ? onExit() : setStep('choice')
-            }
+        if (from === 'newGuest' && (cameFrom === 'guestList' || start !== 'newGuest')) {
+            setStep('guestList')
+        } else {
+            onExit?.()
         }
     }
 
@@ -176,23 +173,6 @@ function GuestStep({ guests, reloadGuests, selectedGuestId, start = 'choice', on
         <>
             <h2 className="text-lg text-black font-semibold px-6 pt-6 pb-4">{TITLES[step]}</h2>
 
-            {step === 'choice' && (
-                <div className="flex flex-col flex-1 min-h-0 px-6 pb-6">
-                    <div className="flex flex-col sm:flex-row gap-3">
-                        <button type="button" onClick={() => goTo('newGuest')} className="btn btn-secondary flex-1 py-4">
-                            New Guest
-                        </button>
-                        <button type="button" onClick={() => goTo('guestList')} className="btn btn-secondary flex-1 py-4">
-                            Returning Guest
-                        </button>
-                    </div>
-
-                    <div className="flex justify-end mt-auto pt-4 border-t border-tan">
-                        <button type="button" onClick={onCancel} className="btn btn-secondary">Cancel</button>
-                    </div>
-                </div>
-            )}
-
             {step === 'guestList' && (
                 <div className="flex flex-col flex-1 min-h-0 px-6 pb-6">
                     <div className="flex items-center gap-3 mb-4">
@@ -225,7 +205,7 @@ function GuestStep({ guests, reloadGuests, selectedGuestId, start = 'choice', on
                     </div>
 
                     <div className="flex justify-between mt-4 pt-4 border-t border-tan">
-                        <button type="button" onClick={() => back('guestList')} className="btn btn-secondary">Back</button>
+                        {onExit ? <button type="button" onClick={() => back('guestList')} className="btn btn-secondary">Back</button> : <span />}
                         <button type="button" onClick={onCancel} className="btn btn-secondary">Cancel</button>
                     </div>
                 </div>

@@ -4,6 +4,7 @@ import com.staydesk.exception.AlreadyCheckedInException;
 import com.staydesk.exception.AlreadyCheckedOutException;
 import com.staydesk.exception.CannotCancelException;
 import com.staydesk.exception.DateConflictException;
+import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.InvalidReservationException;
 import com.staydesk.exception.NoReusableCredentialException;
 import com.staydesk.exception.NoRoomAvailableException;
@@ -115,9 +116,6 @@ public class ReservationLifecycle {
 
     static final int DEFAULT_CANCELLATION_WINDOW_DAYS = 2;
 
-    private BigDecimal computeFirstNightAmount(Reservation reservation) {
-        return quote(reservation).nights().getFirst().amount();
-    }
 
     /**
      * Checks a guest in: assigns the room, reprices the stay, charges the room if it isn't paid
@@ -139,7 +137,10 @@ public class ReservationLifecycle {
         PaymentSourceResolver.ResolvedPayment incidentals = paymentSourceResolver.resolve(incidentalsPayment);
         PaymentSourceResolver.ResolvedPayment roomCharge = roomPayment == null ? null : paymentSourceResolver.resolve(roomPayment);
 
-        if (roomCharge == null && !paymentService.isRoomPaymentSettled(reservation.folioId())) {
+        Folio current = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+
+        // Without a room payment, the stay must already be paid for.
+        if (roomCharge == null && paymentService.balanceDue(current).signum() > 0) {
             throw new InvalidReservationException();
         }
 
@@ -155,8 +156,11 @@ public class ReservationLifecycle {
         // Reprice at check-in so an override created since booking is reflected before the card is charged.
         Folio folio = stayCharges.reprice(reservation);
 
-        if (roomCharge != null && !paymentService.isRoomPaymentSettled(folio.id())) {
-            paymentService.chargeFullStay(folio, folio.total(), roomCharge.providerName(), roomCharge.token(),
+        // Charge whatever's still owed (a guest may have paid part of the stay already).
+        BigDecimal due = paymentService.balanceDue(folio);
+
+        if (roomCharge != null && due.signum() > 0) {
+            paymentService.chargeFullStay(folio, due, roomCharge.providerName(), roomCharge.token(),
                     resolveGuestEmail(reservation.guestId()));
         }
 
@@ -351,12 +355,12 @@ public class ReservationLifecycle {
         ManagerApprovalService.ManagerApproval approval = managerApprovalService.approve(requesterEmployeeId, approverUsername, approverPin);
 
         Reservation shortened = withCheckOutDate(reservation, newCheckOutDate);
-        BigDecimal refund = paymentService.isRoomPaymentSettled(reservation.folioId())
-                ? StayCharges.refundDue(quote(reservation), quote(shortened), stayCharges.perNightExtrasPerNight(reservation))
-                : BigDecimal.ZERO;
 
         Folio folio = stayCharges.reprice(shortened);
         Reservation saved = reservationRepository.save(shortened);
+
+        // Whatever the guest has now paid beyond the shorter stay goes back to them.
+        BigDecimal refund = paymentService.overpayment(folio);
 
         managerApprovalService.record(approval, requesterEmployeeId, ManagerApprovalRecord.SHORTEN_STAY, id, folio.id(), refund,
                 "Checkout " + reservation.checkOutDate() + " -> " + newCheckOutDate);
@@ -364,7 +368,7 @@ public class ReservationLifecycle {
         // Last, because money sent back to the card can't be undone: if anything above had
         // failed, the whole change rolls back and no refund is sent.
         if (refund.signum() > 0) {
-            paymentService.refundReservationShare(folio, refund, BigDecimal.ZERO);
+            paymentService.refund(folio, refund);
         }
 
         return new ShortenStayResult(saved, refund);
@@ -414,9 +418,9 @@ public class ReservationLifecycle {
      * Cancels a reservation that hasn't checked in, applying the cancellation policy:
      * <ul>
      *     <li>Paid, cancelled at least {@code cancellation_window_days} before check-in: the nights
-     *     come off the folio and this reservation's share is refunded in full.</li>
+     *     come off the folio and whatever was paid beyond what's left on it is refunded.</li>
      *     <li>Paid, cancelled inside the window: the guest forfeits the first night, which stays on
-     *     the folio; the rest of their share is refunded.</li>
+     *     the folio; whatever was paid beyond that is refunded.</li>
      *     <li>Not paid yet: the nights come off the folio and nothing is charged.</li>
      * </ul>
      * When it's the folio's last active reservation, open holds are released and the folio closes.
@@ -435,16 +439,14 @@ public class ReservationLifecycle {
             if (insideCancellationWindow(reservation)) {
                 applyFirstNightForfeit(reservation, folio);
             } else {
-                boolean paid = paymentService.isRoomPaymentSettled(folio.id());
-                BigDecimal share = paid ? estimateStayAmount(reservation) : BigDecimal.ZERO;
-
-                stayCharges.removeStay(reservation);
+                boolean paid = paymentService.hasPaid(folio.id());
+                Folio remaining = stayCharges.removeStay(reservation);
 
                 if (paid) {
-                    paymentService.refundReservationShare(folio, share, BigDecimal.ZERO);
+                    paymentService.refundOverpayment(remaining);
                 }
 
-                closeIfLastActive(reservation, folio, paid);
+                closeIfLastActive(reservation, remaining, paid);
             }
         });
 
@@ -466,24 +468,23 @@ public class ReservationLifecycle {
     }
 
     /**
-     * The late-cancellation and no-show outcome. If the room was paid, the first night stays on the
-     * folio and the rest of this reservation's share is refunded. If nothing was collected, the
+     * The late-cancellation and no-show outcome. If anything was paid, the first night stays on the
+     * folio and whatever was paid beyond what's left is refunded. If nothing was collected, the
      * nights come off and nothing is charged (the motel's current choice; see #501).
      */
     private void applyFirstNightForfeit(Reservation reservation, Folio folio) {
-        boolean paid = paymentService.isRoomPaymentSettled(folio.id());
+        boolean paid = paymentService.hasPaid(folio.id());
+        Folio remaining;
 
         if (paid) {
-            BigDecimal share = estimateStayAmount(reservation);
-            BigDecimal firstNight = computeFirstNightAmount(reservation);
-
-            stayCharges.forfeitFirstNight(reservation);
-            paymentService.refundReservationShare(folio, share, firstNight);
+            // The first night stays on the folio; anything paid beyond what's left is refunded.
+            remaining = stayCharges.forfeitFirstNight(reservation);
+            paymentService.refundOverpayment(remaining);
         } else {
-            stayCharges.removeStay(reservation);
+            remaining = stayCharges.removeStay(reservation);
         }
 
-        closeIfLastActive(reservation, folio, paid);
+        closeIfLastActive(reservation, remaining, paid);
     }
 
     /**
@@ -550,9 +551,5 @@ public class ReservationLifecycle {
                               .map(Guest::email)
                               .map(EncryptedString::value)
                               .orElse(null);
-    }
-
-    private BigDecimal estimateStayAmount(Reservation reservation) {
-        return quote(reservation).total();
     }
 }

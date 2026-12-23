@@ -66,6 +66,7 @@ public class StayCharges {
     }
 
     static final String FORFEITED_FIRST_NIGHT = "FORFEITED FIRST NIGHT";
+    static final String PAPER_PRICE_ADJUSTMENT = "PAPER PRICE ADJUSTMENT";
     static final String NON_REFUNDABLE_UNUSED_NIGHTS = "NON-REFUNDABLE UNUSED NIGHTS";
 
     /** Replaces this reservation's nightly lines with the current quote for its stay. */
@@ -198,6 +199,38 @@ public class StayCharges {
     }
 
     /**
+     * Makes this reservation's share of its folio total {@code target}, by posting one adjustment
+     * line for the difference from what's posted now. Used for a stay recorded on paper, whose
+     * price may not match the system's. The adjustment is kept when the stay is repriced later
+     * (an extension, a guest count change), so the paper price still applies to the original
+     * nights and anything added is priced by the rules.
+     */
+    @Transactional
+    public Folio setStayTotal(Reservation reservation, BigDecimal target) {
+        Folio folio = folioRepository.findById(reservation.folioId()).orElseThrow(FolioNotFoundException::new);
+
+        if (folio.status() != Folio.FolioStatus.OPEN) {
+            throw new FolioClosedException();
+        }
+
+        BigDecimal current = ownedBy(reservation, folioItemRepository.findByFolioId(folio.id())).stream()
+                                                                                              .map(FolioItem::amount)
+                                                                                              .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal difference = target.subtract(current);
+
+        if (difference.signum() == 0) {
+            return folio;
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        folioItemRepository.save(new FolioItem(0, folio.id(), PAPER_PRICE_ADJUSTMENT, difference, FolioItem.FolioItemType.CHARGE,
+                null, null, now, now, reservation.id()));
+
+        return folioRepository.save(new Folio(folio.id(), folio.status(), folio.total().add(difference), folio.paidAt(),
+                folio.createdAt(), now));
+    }
+
+    /**
      * Reprices a reservation that can still change: CONFIRMED or CHECKED_IN, with an OPEN folio.
      * Anything else is left exactly as it is. For callers reacting to an outside change (a rate
      * override, a guest's pricing flags) that may touch many reservations.
@@ -224,20 +257,6 @@ public class StayCharges {
         List<FolioItem> owned = ownedBy(reservation, folioItemRepository.findByFolioId(reservation.folioId()));
 
         return perNightExtras(owned).values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-    }
-
-    /**
-     * What a guest is owed back when their stay changes from {@code before} to {@code after}: the
-     * difference between the two quotes, plus the per-night extras on any nights removed. Never
-     * negative. Shortening a stay and lowering a paid stay's total both use this, so they can't
-     * disagree about the amount.
-     */
-    public static BigDecimal refundDue(StayQuote before, StayQuote after, BigDecimal perNightExtrasPerNight) {
-        long removedNights = Math.max(0, before.nights().size() - after.nights().size());
-
-        return before.total().subtract(after.total())
-                     .add(perNightExtrasPerNight.multiply(BigDecimal.valueOf(removedNights)))
-                     .max(BigDecimal.ZERO);
     }
 
     /**

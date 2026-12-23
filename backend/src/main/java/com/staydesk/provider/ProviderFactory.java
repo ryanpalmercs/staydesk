@@ -18,6 +18,13 @@ public class ProviderFactory {
      */
     public static final String CARD_PRESENT_RECORD_ONLY_PROVIDER = "elavon_cpi_manual";
 
+    /**
+     * Bean name for money the guest paid outside the system: cash, a standalone terminal, or a
+     * stay recorded on paper before it was entered. Nothing is ever charged or refunded through
+     * it; refunds are only recorded, and staff hand the money back themselves.
+     */
+    public static final String PAID_OUTSIDE_SYSTEM_PROVIDER = "paid_outside_system";
+
     private final Map<String, PaymentProvider> paymentProviders;
     private final Map<String, LockProvider> lockProviders;
     private final PropertySettingsService propertySettingsService;
