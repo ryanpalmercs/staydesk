@@ -35,9 +35,18 @@ describe('actionsFor', () => {
         expect(keys({ status: 'NO_SHOW' }, { ...FRONT_DESK, role: 'MANAGER' })).not.toContain('delete')
     })
 
-    it('shows the door code only to front desk and up', () => {
-        expect(keys({ status: 'CHECKED_IN' }, { ...FRONT_DESK, role: 'MANAGER' })).toContain('doorCode')
-        expect(keys({ status: 'CHECKED_IN' }, { ...FRONT_DESK, role: 'HOUSEKEEPING' })).not.toContain('doorCode')
+    it('offers Housekeeping and other roles nothing: they can only look', () => {
+        for (const role of ['HOUSEKEEPING', 'EMPLOYEE', undefined]) {
+            for (const status of ['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT']) {
+                expect(keys({ status }, { ...FRONT_DESK, role, owing: true })).toEqual([])
+            }
+        }
+    })
+
+    it('offers managers and admins the same actions as the front desk', () => {
+        for (const role of ['MANAGER', 'ADMIN']) {
+            expect(keys({ status: 'CHECKED_IN' }, { ...FRONT_DESK, role })).toEqual(keys({ status: 'CHECKED_IN' }))
+        }
     })
 
     it('marks Check In, Check Out and Collect Payment as the main actions', () => {

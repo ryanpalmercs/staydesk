@@ -65,6 +65,12 @@ public class SecurityConfig {
                            .requestMatchers(HttpMethod.POST, "/rate-overrides").hasRole("ADMIN")
                            .requestMatchers(HttpMethod.PUT, "/rate-overrides/*").hasRole("ADMIN")
                            .requestMatchers(HttpMethod.DELETE, "/rate-overrides/*").hasRole("ADMIN")
+                           // Changing a reservation or a folio is front desk work. Anyone signed in can
+                           // still read them (Housekeeping sees the Calendar) (#532).
+                           .requestMatchers(HttpMethod.POST, "/reservations/**", "/folios/**").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
+                           .requestMatchers(HttpMethod.PUT, "/reservations/**", "/folios/**").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
+                           .requestMatchers(HttpMethod.PATCH, "/reservations/**", "/folios/**").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
+                           .requestMatchers(HttpMethod.DELETE, "/reservations/**", "/folios/**").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
                            .requestMatchers(HttpMethod.GET, "/admin/settings/property/payment_provider").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
                            .requestMatchers(HttpMethod.GET, "/admin/settings/property/incidentals_hold_amount").hasAnyRole("ADMIN", "MANAGER", "FRONT_DESK")
                            .requestMatchers("/admin/**", "/reports/**")

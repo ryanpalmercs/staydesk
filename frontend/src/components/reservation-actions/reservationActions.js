@@ -20,7 +20,7 @@ const ACTIONS = [
     },
     { key: 'addExtras', label: 'Add Extras', when: r => r.status === 'CHECKED_IN' },
     { key: 'moveRoom', label: 'Move Room', when: r => r.status === 'CHECKED_IN' },
-    { key: 'doorCode', label: 'Door Code', when: (r, c) => r.status === 'CHECKED_IN' && FRONT_DESK_ROLES.includes(c.role) },
+    { key: 'doorCode', label: 'Door Code', when: r => r.status === 'CHECKED_IN' },
     { key: 'edit', label: 'Edit', when: () => true },
     { key: 'cancel', label: 'Cancel', when: r => r.status === 'CONFIRMED' },
     { key: 'viewFolio', label: 'View Folio', when: r => r.status === 'CHECKED_IN' || r.status === 'CHECKED_OUT' },
@@ -29,8 +29,14 @@ const ACTIONS = [
 ]
 
 // [{ key, label, primary, blockedReason }] for this reservation. An action with a blockedReason
-// is shown but can't be used (Extend Stay when the room is taken after checkout).
+// is shown but can't be used (Extend Stay when the room is taken after checkout). Only front desk
+// and up act on reservations; Housekeeping (on the Calendar) only looks. The backend refuses
+// their changes too.
 export function actionsFor(reservation, context) {
+    if (!FRONT_DESK_ROLES.includes(context.role)) {
+        return []
+    }
+
     return ACTIONS
         .filter(action => action.when(reservation, context))
         .map(action => ({
