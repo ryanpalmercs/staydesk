@@ -13,6 +13,10 @@ import java.time.LocalDateTime
 
 class QuickBooksAuthServiceSpec extends Specification {
 
+    // Test servers bind to 127.0.0.1 and are called at 127.0.0.1, not localhost (#520). On macOS a
+    // wildcard bind can succeed on a port another process holds on 127.0.0.1 (Docker Desktop's port
+    // forwarding does), and requests to localhost then reach that process instead.
+
     QuickBooksConnectionRepository connectionRepository = Mock()
     HttpServer server
     String capturedAuthHeader
@@ -24,14 +28,14 @@ class QuickBooksAuthServiceSpec extends Specification {
 
     private QuickBooksAuthService serviceWithTokenServer() {
         def service = new QuickBooksAuthService(connectionRepository)
-        service.tokenUrl = "http://localhost:${server.address.port}/oauth2/token"
+        service.tokenUrl = "http://127.0.0.1:${server.address.port}/oauth2/token"
         service.clientId = "client-abc"
         service.clientSecret = "secret-xyz"
         return service
     }
 
     private void startTokenServer(String responseJson) {
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/oauth2/token") { exchange ->
             capturedAuthHeader = exchange.requestHeaders.getFirst("Authorization")
             capturedBody = exchange.requestBody.getText("UTF-8")

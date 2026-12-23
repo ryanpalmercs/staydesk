@@ -16,6 +16,10 @@ import java.time.LocalDateTime
 
 class QuickBooksClientSpec extends Specification {
 
+    // Test servers bind to 127.0.0.1 and are called at 127.0.0.1, not localhost (#520). On macOS a
+    // wildcard bind can succeed on a port another process holds on 127.0.0.1 (Docker Desktop's port
+    // forwarding does), and requests to localhost then reach that process instead.
+
     QuickBooksAuthService authService = Mock()
     HttpServer server
 
@@ -42,7 +46,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/timeactivity") { exchange ->
             def bytes = '{"TimeActivity": {"Id": "1"}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -53,7 +57,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
         def activity = QuickBooksTimeActivity.forPeriod("qb-emp-1", LocalDate.of(2026, 8, 14),
                 BigDecimal.valueOf(37.5), "Pay period 2026-08-01 to 2026-08-14")
 
@@ -69,8 +73,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
         def activity = QuickBooksTimeActivity.forPeriod("qb-emp-1", LocalDate.of(2026, 8, 14),
                 BigDecimal.valueOf(37.5), "Pay period 2026-08-01 to 2026-08-14")
 
@@ -86,7 +90,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/query") { exchange ->
             def bytes = '{"QueryResponse":{"Employee":[{"Id":"qb-42","DisplayName":"Jane Doe"}]}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -97,7 +101,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         def result = client.findEmployeeByDisplayName("Jane Doe")
@@ -111,7 +115,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/query") { exchange ->
             def bytes = '{"QueryResponse":{}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -122,7 +126,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         def result = client.findEmployeeByDisplayName("Nobody Here")
@@ -137,7 +141,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getRealmId() >> '123456789'
 
         def capturedBody = null
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/employee") { exchange ->
             capturedBody = exchange.requestBody.getText("UTF-8")
             def bytes = '{"Employee":{"Id":"qb-99"}}'.getBytes(StandardCharsets.UTF_8)
@@ -149,7 +153,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         def result = client.createEmployee(testEmployee(), "Front Desk", false)
@@ -170,7 +174,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getRealmId() >> '123456789'
 
         def capturedBody = null
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/employee") { exchange ->
             capturedBody = exchange.requestBody.getText("UTF-8")
             def bytes = '{"Employee":{"Id":"qb-99"}}'.getBytes(StandardCharsets.UTF_8)
@@ -182,7 +186,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         client.createEmployee(testEmployee(), "Front Desk", true)
@@ -196,8 +200,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         when:
         client.createEmployee(testEmployee(), "Front Desk", false)
@@ -211,7 +215,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/employee/qb-42") { exchange ->
             def bytes = '{"Employee":{"Id":"qb-42","SyncToken":"3","DisplayName":"Jane Doe"}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -222,7 +226,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         def result = client.getEmployee("qb-42")
@@ -237,8 +241,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         when:
         client.getEmployee("qb-42")
@@ -253,7 +257,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getRealmId() >> '123456789'
 
         def capturedBody = null
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/employee/qb-42") { exchange ->
             def bytes = '{"Employee":{"Id":"qb-42","SyncToken":"5"}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -275,7 +279,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         client.updateEmployee(testEmployee(), "qb-42", "Front Desk", false)
@@ -292,8 +296,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         when:
         client.updateEmployee(testEmployee(), "qb-42", "Front Desk", false)
@@ -308,7 +312,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getRealmId() >> '123456789'
 
         def capturedBody = null
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/employee/qb-42") { exchange ->
             def bytes = '{"Employee":{"Id":"qb-42","SyncToken":"2"}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -330,7 +334,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         when:
         client.setEmployeeActive("qb-42", false)
@@ -345,8 +349,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         when:
         client.setEmployeeActive("qb-42", false)
@@ -360,7 +364,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/companyinfo/123456789") { exchange ->
             def bytes = '{"CompanyInfo":{"NameValue":[{"Name":"PayrollFeature","Value":"true"}]}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -371,7 +375,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         expect:
         client.isPayrollEnabled()
@@ -382,7 +386,7 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        server = HttpServer.create(new InetSocketAddress(0), 0)
+        server = HttpServer.create(new InetSocketAddress(InetAddress.loopbackAddress, 0), 0)
         server.createContext("/v3/company/123456789/companyinfo/123456789") { exchange ->
             def bytes = '{"CompanyInfo":{"NameValue":[]}}'.getBytes(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
@@ -393,7 +397,7 @@ class QuickBooksClientSpec extends Specification {
         }
         server.start()
 
-        def client = clientPointedAt("http://localhost:${server.address.port}")
+        def client = clientPointedAt("http://127.0.0.1:${server.address.port}")
 
         expect:
         !client.isPayrollEnabled()
@@ -404,8 +408,8 @@ class QuickBooksClientSpec extends Specification {
         authService.getAccessToken() >> 'fake-token'
         authService.getRealmId() >> '123456789'
 
-        def closedPort = new ServerSocket(0).withCloseable { it.localPort }
-        def client = clientPointedAt("http://localhost:${closedPort}")
+        def closedPort = new ServerSocket(0, 0, InetAddress.loopbackAddress).withCloseable { it.localPort }
+        def client = clientPointedAt("http://127.0.0.1:${closedPort}")
 
         when:
         client.isPayrollEnabled()
