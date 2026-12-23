@@ -46,11 +46,21 @@ export async function startBookingForNewGuest(page, guest) {
 }
 
 // Picks the first room type that has a room free for the chosen dates.
+// Which types are full is checked after the dates are picked, so a type can become disabled just
+// after it's read: pick again from a fresh read until one sticks.
 export async function pickAvailableRoomType(page) {
     const select = page.getByRole('dialog').locator('select').first()
-    const value = await select.locator('option:not([disabled])').evaluateAll(options =>
-        options.map(o => o.value).find(v => v !== ''))
-    await select.selectOption(value)
+    for (let attempt = 0; attempt < 10; attempt++) {
+        const value = await select.locator('option:not([disabled])').evaluateAll(options =>
+            options.map(o => o.value).find(v => v !== ''))
+        try {
+            await select.selectOption(value, { timeout: 2000 })
+            if (await select.inputValue() === value) return
+        } catch {
+            // Disabled while we were choosing it; read again.
+        }
+    }
+    throw new Error('No room type stayed available to pick')
 }
 
 // Books a walk-in for tonight, which goes straight into check-in, and checks them in on the
@@ -76,4 +86,37 @@ export async function bookAndCheckInWalkIn(page, guest) {
     await expect(page.getByRole('dialog')).toBeHidden()
 
     return roomLabel.replace('Room', '').trim()
+}
+
+// Enters a paper stay for a new guest from `checkIn` to `checkOut`. The Room list has every room,
+// including ones other tests' guests are in, so it tries them in order until one is free.
+// `fillPayment` sets the price and what's been paid. Returns the room number used.
+export async function enterPaperStay(page, guest, { checkIn, checkOut, fillPayment = async () => {} }) {
+    await page.goto('/paper-stay')
+    await page.getByRole('button', { name: 'New Guest', exact: true }).click()
+    await page.getByPlaceholder('First name').fill(guest.firstName)
+    await page.getByPlaceholder('Last name').fill(guest.lastName)
+    await page.getByPlaceholder('Phone (10 digits)').fill(guest.phone)
+    await page.getByRole('button', { name: 'Add Guest', exact: true }).click()
+
+    const room = page.getByLabel('Room')
+    await expect(room.locator('option').nth(1)).toBeAttached()
+    await page.getByLabel('Checked in').fill(checkIn)
+    await page.getByLabel('Checking out').fill(checkOut)
+    await fillPayment()
+
+    const rooms = await room.locator('option').count()
+    for (let i = 1; i < rooms; i++) {
+        // Read the room's name now: the form clears once the stay is entered.
+        const roomNumber = (await room.locator('option').nth(i).textContent()).replace('Room', '').trim()
+        await room.selectOption({ index: i })
+        await page.getByRole('button', { name: 'Enter Stay', exact: true }).click()
+        const entered = page.getByText(/^Entered /)
+        const taken = page.getByText(/already has a stay on those dates/)
+        await expect(entered.or(taken)).toBeVisible()
+        if (await entered.isVisible()) {
+            return roomNumber
+        }
+    }
+    throw new Error('No room was free for the paper stay')
 }
