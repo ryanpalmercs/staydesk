@@ -21,8 +21,10 @@ class ManagerApprovalServiceSpec extends Specification {
     EmployeeRepository employeeRepository = Mock()
     SupabaseAdminClient supabaseAdminClient = Mock()
     ManagerApprovalRepository managerApprovalRepository = Mock()
+    PinAttemptGuard pinAttemptGuard = Mock()
 
-    ManagerApprovalService service = new ManagerApprovalService(employeeRepository, supabaseAdminClient, managerApprovalRepository)
+    ManagerApprovalService service = new ManagerApprovalService(employeeRepository, supabaseAdminClient, managerApprovalRepository,
+            pinAttemptGuard)
 
     def setup() {
         employeeRepository.existsById(FRONT_DESK_ID) >> true
@@ -101,5 +103,73 @@ class ManagerApprovalServiceSpec extends Specification {
         then:
         thrown(ManagerApprovalDeniedException)
         0 * supabaseAdminClient.verifyCredentials(*_)
+    }
+
+    // ---------- PIN lockout (#508) ----------
+
+    def "a locked-out username is refused without checking the PIN"() {
+        given:
+        pinAttemptGuard.isLocked("manager1") >> true
+
+        when:
+        service.approve(FRONT_DESK_ID, "manager1", "1234")
+
+        then:
+        thrown(ManagerApprovalDeniedException)
+        0 * supabaseAdminClient._
+        0 * pinAttemptGuard.recordFailure(_)
+    }
+
+    def "a wrong PIN counts as a failed attempt"() {
+        given:
+        employeeRepository.findByUsername("manager1") >> Optional.of(employee())
+        supabaseAdminClient.verifyCredentials("pat@example.com", "0000") >> Optional.empty()
+
+        when:
+        service.approve(FRONT_DESK_ID, "manager1", "0000")
+
+        then:
+        thrown(ManagerApprovalDeniedException)
+        1 * pinAttemptGuard.recordFailure("manager1")
+        0 * pinAttemptGuard.recordSuccess(_)
+    }
+
+    def "an unknown username counts as a failed attempt too, so it looks the same as a wrong PIN"() {
+        given:
+        employeeRepository.findByUsername("nobody") >> Optional.empty()
+
+        when:
+        service.approve(FRONT_DESK_ID, "nobody", "1234")
+
+        then:
+        thrown(ManagerApprovalDeniedException)
+        1 * pinAttemptGuard.recordFailure("nobody")
+    }
+
+    def "a manager's correct PIN clears the count"() {
+        given:
+        employeeRepository.findByUsername("manager1") >> Optional.of(employee())
+        supabaseAdminClient.verifyCredentials("pat@example.com", "1234") >> Optional.of("MANAGER")
+
+        when:
+        service.approve(FRONT_DESK_ID, "manager1", "1234")
+
+        then:
+        1 * pinAttemptGuard.recordSuccess("manager1")
+        0 * pinAttemptGuard.recordFailure(_)
+    }
+
+    def "a front-desk employee's correct PIN is refused but isn't counted as a guess"() {
+        given:
+        employeeRepository.findByUsername("manager1") >> Optional.of(employee())
+        supabaseAdminClient.verifyCredentials("pat@example.com", "1234") >> Optional.of("FRONT_DESK")
+
+        when:
+        service.approve(FRONT_DESK_ID, "manager1", "1234")
+
+        then:
+        thrown(ManagerApprovalDeniedException)
+        1 * pinAttemptGuard.recordSuccess("manager1")
+        0 * pinAttemptGuard.recordFailure(_)
     }
 }

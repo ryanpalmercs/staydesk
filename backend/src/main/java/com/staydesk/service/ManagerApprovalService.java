@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -27,12 +28,14 @@ public class ManagerApprovalService {
     private final EmployeeRepository employeeRepository;
     private final SupabaseAdminClient supabaseAdminClient;
     private final ManagerApprovalRepository managerApprovalRepository;
+    private final PinAttemptGuard pinAttemptGuard;
 
     public ManagerApprovalService(EmployeeRepository employeeRepository, SupabaseAdminClient supabaseAdminClient,
-                                  ManagerApprovalRepository managerApprovalRepository) {
+                                  ManagerApprovalRepository managerApprovalRepository, PinAttemptGuard pinAttemptGuard) {
         this.employeeRepository = employeeRepository;
         this.supabaseAdminClient = supabaseAdminClient;
         this.managerApprovalRepository = managerApprovalRepository;
+        this.pinAttemptGuard = pinAttemptGuard;
     }
 
     public record ManagerApproval(UUID approverEmployeeId, String approverUsername) {
@@ -52,12 +55,29 @@ public class ManagerApprovalService {
             throw new ManagerApprovalDeniedException();
         }
 
-        Employee approver = employeeRepository.findByUsername(username.trim())
-                                              .filter(Employee::active)
-                                              .orElseThrow(ManagerApprovalDeniedException::new);
+        // Locked out after too many wrong PINs: the same refusal as a wrong PIN (#508).
+        if (pinAttemptGuard.isLocked(username)) {
+            throw new ManagerApprovalDeniedException();
+        }
 
-        String role = supabaseAdminClient.verifyCredentials(approver.email().value(), pin)
-                                         .orElseThrow(ManagerApprovalDeniedException::new);
+        Optional<Employee> found = employeeRepository.findByUsername(username.trim()).filter(Employee::active);
+
+        if (found.isEmpty()) {
+            pinAttemptGuard.recordFailure(username);
+            throw new ManagerApprovalDeniedException();
+        }
+
+        Employee approver = found.get();
+        Optional<String> verifiedRole = supabaseAdminClient.verifyCredentials(approver.email().value(), pin);
+
+        if (verifiedRole.isEmpty()) {
+            pinAttemptGuard.recordFailure(username);
+            throw new ManagerApprovalDeniedException();
+        }
+
+        // The PIN was right, even if this person can't approve, so it doesn't count as a guess.
+        pinAttemptGuard.recordSuccess(username);
+        String role = verifiedRole.get();
 
         if (!APPROVER_ROLES.contains(role)) {
             throw new ManagerApprovalDeniedException();
