@@ -83,6 +83,17 @@ test('a phone booking for later is extended, gets another guest, and is cancelle
     await pickAvailableRoomType(page)
     await page.getByText('How this is priced').click()
     await expect(page.getByText(/\d+ nights? × \$\d+\.\d{2}/).first()).toBeVisible()
+
+    // Extras are picked in their own window, priced over the booking's 2 nights (#525).
+    await page.getByRole('dialog').getByRole('button', { name: 'Add Extras', exact: true }).click()
+    const extras = page.getByRole('dialog')
+    await expect(extras.getByRole('heading', { name: 'Extras for This Booking' })).toBeVisible()
+    await extras.getByRole('checkbox', { name: /Pet Fee/ }).check()
+    await expect(extras.getByLabel('Running total').getByText(/Pet Fee · 2 nights × \$25\.00/)).toBeVisible()
+    await extras.getByRole('button', { name: /^Add \$\d+\.\d{2} to Booking$/ }).click()
+    const booking = page.getByRole('dialog')
+    await expect(booking.getByText('Pet Fee', { exact: true })).toBeVisible()
+    await expect(booking.getByRole('button', { name: 'Change Extras', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Continue', exact: true }).click()
 
     await page.getByRole('button', { name: 'Skip', exact: true }).click()

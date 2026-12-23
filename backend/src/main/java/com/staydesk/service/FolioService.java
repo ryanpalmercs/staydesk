@@ -113,20 +113,25 @@ public class FolioService {
      */
     public ExtrasQuote quoteExtras(int folioId, List<ExtraSelection> selections) {
         Folio folio = folioRepository.findById(folioId).orElseThrow(FolioNotFoundException::new);
+        return quoteExtras(nightsOnFolio(folio.id()), selections);
+    }
+
+    /** The same, for a stay of {@code nights} that isn't booked yet (a new reservation's extras). */
+    public ExtrasQuote quoteExtras(long nights, List<ExtraSelection> selections) {
         List<ExtrasQuote.Line> lines = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
 
         for (ExtraSelection selection : selections) {
             Extra extra = extraRepository.findById(selection.extraId()).filter(Extra::active).orElseThrow(ExtraNotFoundException::new);
             BigDecimal perPosting = extra.price().multiply(BigDecimal.valueOf(selection.quantity()));
-            Long nights = extra.billingType() == Extra.BillingType.PER_NIGHT ? nightsOnFolio(folio.id()) : null;
-            BigDecimal postings = BigDecimal.valueOf(nights == null ? 1 : nights);
+            Long perNight = extra.billingType() == Extra.BillingType.PER_NIGHT ? nights : null;
+            BigDecimal postings = BigDecimal.valueOf(perNight == null ? 1 : perNight);
 
             BigDecimal subtotal = perPosting.multiply(postings);
             BigDecimal tax = taxOn(perPosting).multiply(postings);
             BigDecimal lineTotal = subtotal.add(tax);
 
-            lines.add(new ExtrasQuote.Line(extra.id(), extra.name(), selection.quantity(), extra.price(), nights, subtotal, tax, lineTotal));
+            lines.add(new ExtrasQuote.Line(extra.id(), extra.name(), selection.quantity(), extra.price(), perNight, subtotal, tax, lineTotal));
             total = total.add(lineTotal);
         }
 

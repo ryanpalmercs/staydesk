@@ -4,6 +4,12 @@ export function getExtras() {
     return api.get('/extras')
 }
 
+// What these extras ([{ extraId, quantity }]) would cost on a new booking with these dates,
+// priced as they'll be posted (#525).
+export function quoteExtrasForStay(checkInDate, checkOutDate, selections) {
+    return api.post('/extras/quote', { checkInDate, checkOutDate, selections })
+}
+
 export function getAllExtras() {
     return api.get('/extras/all')
 }

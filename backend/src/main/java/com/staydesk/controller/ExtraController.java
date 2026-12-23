@@ -1,5 +1,9 @@
 package com.staydesk.controller;
 
+import com.staydesk.model.dto.ExtrasQuote;
+import com.staydesk.model.request.ExtrasQuoteRequest;
+import com.staydesk.service.FolioService;
+import org.springframework.http.ResponseEntity;
 import com.staydesk.exception.ExtraNotFoundException;
 import com.staydesk.model.Extra;
 import com.staydesk.model.request.CreateExtraRequest;
@@ -27,9 +31,21 @@ public class ExtraController {
     private static final Logger LOGGER = LoggerFactory.getLogger(ExtraController.class);
 
     private final ExtraRepository extraRepository;
+    private final FolioService folioService;
 
-    public ExtraController(ExtraRepository extraRepository) {
+    public ExtraController(ExtraRepository extraRepository, FolioService folioService) {
         this.extraRepository = extraRepository;
+        this.folioService = folioService;
+    }
+
+    /** What these extras would cost on a new booking with these dates, priced as they'll be posted (#525). */
+    @PostMapping("/quote")
+    public ResponseEntity<ExtrasQuote> quote(@Valid @RequestBody ExtrasQuoteRequest request) {
+        try {
+            return ResponseEntity.ok(folioService.quoteExtras(request.nights(), request.selections()));
+        } catch (ExtraNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        }
     }
 
     @GetMapping

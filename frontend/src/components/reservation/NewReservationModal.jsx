@@ -9,7 +9,7 @@ import AcceptJsCardForm from "../AcceptJsCardForm"
 import PaymentMethodStep from "../PaymentMethodStep"
 import GuestStep from "./GuestStep"
 import PriceBreakdown from "./PriceBreakdown"
-import ExtrasPicker from "./ExtrasPicker"
+import BookingExtrasModal from "./BookingExtrasModal"
 import PayTimingStep from "./PayTimingStep"
 import StayDetailsFields, { RoomLines, RoomTypeSelect } from "./StayDetailsFields"
 import { serverMessage, useReservationData, useStayEstimate, useUnavailableRoomTypes } from "./useReservationData"
@@ -235,6 +235,20 @@ function NewReservationModal({ onSaved, onClose }) {
         )
     }
 
+    // Shown in place of the booking, like Change Room in Edit, so Escape only closes this.
+    if (showExtras) {
+        return (
+            <BookingExtrasModal
+                extras={extras}
+                checkInDate={form.checkInDate}
+                checkOutDate={form.checkOutDate}
+                staged={stagedExtras}
+                onChoose={items => { setStagedExtras(items); setShowExtras(false) }}
+                onClose={() => setShowExtras(false)}
+            />
+        )
+    }
+
     return (
         <Modal onClose={onClose} size="reservation" scrollable padded={false} isDirty={isDirty}>
             {step === 'guest' && (
@@ -288,20 +302,16 @@ function NewReservationModal({ onSaved, onClose }) {
                                 guest={guest}
                                 showGuestNotes
                             >
-                                <div>
-                                    <button type="button" onClick={() => setShowExtras(!showExtras)} className="text-sm font-medium text-green hover:text-black">
-                                        {showExtras ? 'Hide Extras' : 'Add Extras'}
+                                <div className="flex flex-col gap-1">
+                                    <button type="button" onClick={() => setShowExtras(true)} className="text-sm font-medium text-green hover:text-black self-start">
+                                        {stagedExtras.length ? 'Change Extras' : 'Add Extras'}
                                     </button>
+                                    {stagedExtras.length > 0 && (
+                                        <p className="text-sm text-black">
+                                            {stagedExtras.map(item => `${item.name}${item.quantity > 1 ? ` x${item.quantity}` : ''}`).join(', ')}
+                                        </p>
+                                    )}
                                 </div>
-
-                                {showExtras && (
-                                    <ExtrasPicker
-                                        extras={extras}
-                                        staged={stagedExtras}
-                                        onStage={item => setStagedExtras(prev => [...prev, item])}
-                                        onRemoveStaged={index => setStagedExtras(prev => prev.filter((_, i) => i !== index))}
-                                    />
-                                )}
                             </StayDetailsFields>
                         </div>
 

@@ -158,6 +158,23 @@ class FolioServiceSpec extends Specification {
         service.quoteExtras(1, [new FolioService.ExtraSelection(2, 3)]).total() == service.addExtra(1, 2, 3).total()
     }
 
+    def "quoteExtras prices a new booking's extras over its nights, without a folio"() {
+        given:
+        taxRate = "0.0872"
+        extraRepository.findById(2) >> Optional.of(perNightExtra())
+        extraRepository.findById(1) >> Optional.of(flatExtra())
+
+        when:
+        def quote = service.quoteExtras(2L, [new FolioService.ExtraSelection(2, 1), new FolioService.ExtraSelection(1, 1)])
+
+        then:
+        0 * folioRepository.findById(_)
+        0 * reservationRepository.findByFolioId(_)
+        with(quote.lines()[0]) { nights() == 2L && subtotal() == 50.00 && tax() == 4.36 }
+        with(quote.lines()[1]) { nights() == null && subtotal() == 20.00 && tax() == 1.74 }
+        quote.total() == 76.10
+    }
+
     def "quoteExtras refuses an extra that's no longer offered"() {
         given:
         folioRepository.findById(1) >> Optional.of(openFolio())
@@ -165,7 +182,7 @@ class FolioServiceSpec extends Specification {
                 LocalDateTime.now(), LocalDateTime.now()))
 
         when:
-        service.quoteExtras(1, [new FolioService.ExtraSelection(1, 1)])
+        service.quoteExtras(1L, [new FolioService.ExtraSelection(1, 1)])
 
         then:
         thrown(ExtraNotFoundException)
