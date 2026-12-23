@@ -9,7 +9,7 @@ import AcceptJsCardForm from "../AcceptJsCardForm"
 import PaymentMethodStep from "../PaymentMethodStep"
 import GuestStep from "./GuestStep"
 import PriceBreakdown from "./PriceBreakdown"
-import ExtrasPicker from "./ExtrasPicker"
+import BookingExtrasModal from "./BookingExtrasModal"
 import PayTimingStep from "./PayTimingStep"
 import StayDetailsFields, { RoomLines, RoomTypeSelect } from "./StayDetailsFields"
 import { serverMessage, useReservationData, useStayEstimate, useUnavailableRoomTypes } from "./useReservationData"
@@ -235,6 +235,20 @@ function NewReservationModal({ onSaved, onClose }) {
         )
     }
 
+    // Shown in place of the booking, like Change Room in Edit, so Escape only closes this.
+    if (showExtras) {
+        return (
+            <BookingExtrasModal
+                extras={extras}
+                checkInDate={form.checkInDate}
+                checkOutDate={form.checkOutDate}
+                staged={stagedExtras}
+                onChoose={items => { setStagedExtras(items); setShowExtras(false) }}
+                onClose={() => setShowExtras(false)}
+            />
+        )
+    }
+
     return (
         <Modal onClose={onClose} size="reservation" scrollable padded={false} isDirty={isDirty}>
             {step === 'guest' && (
@@ -287,34 +301,29 @@ function NewReservationModal({ onSaved, onClose }) {
                                 onDateLeftInsetChange={setDateLeftInset}
                                 guest={guest}
                                 showGuestNotes
-                            >
-                                <div>
-                                    <button type="button" onClick={() => setShowExtras(!showExtras)} className="text-sm font-medium text-green hover:text-black">
-                                        {showExtras ? 'Hide Extras' : 'Add Extras'}
-                                    </button>
-                                </div>
-
-                                {showExtras && (
-                                    <ExtrasPicker
-                                        extras={extras}
-                                        staged={stagedExtras}
-                                        onStage={item => setStagedExtras(prev => [...prev, item])}
-                                        onRemoveStaged={index => setStagedExtras(prev => prev.filter((_, i) => i !== index))}
-                                    />
-                                )}
-                            </StayDetailsFields>
+                            />
                         </div>
 
                         <div className="flex flex-col gap-3 px-6 py-4 border-t border-tan flex-shrink-0">
                             {estimate && <p className="text-sm text-black font-medium">Grand Total: ${estimate.total.toFixed(2)}</p>}
                             {estimate && <PriceBreakdown nights={estimate.nights} />}
+                            {stagedExtras.length > 0 && (
+                                <p className="text-sm text-black">
+                                    Extras: {stagedExtras.map(item => `${item.name}${item.quantity > 1 ? ` x${item.quantity}` : ''}`).join(', ')}
+                                </p>
+                            )}
 
                             {error && <p className="text-sm text-error">{error}</p>}
 
-                            <div className="flex justify-between gap-3">
-                                <button type="button" onClick={() => setStep('guest')} className="btn btn-secondary">
-                                    Change Guest
-                                </button>
+                            <div className="flex flex-wrap justify-between gap-3">
+                                <div className="flex gap-3">
+                                    <button type="button" onClick={() => setStep('guest')} className="btn btn-secondary">
+                                        Change Guest
+                                    </button>
+                                    <button type="button" onClick={() => setShowExtras(true)} className="btn btn-secondary">
+                                        {stagedExtras.length ? 'Change Extras' : 'Add Extras'}
+                                    </button>
+                                </div>
                                 <div className="flex gap-3">
                                     <button type="button" onClick={onClose} className="btn btn-secondary">Cancel</button>
                                     <button type="submit" className="btn btn-primary">Continue</button>

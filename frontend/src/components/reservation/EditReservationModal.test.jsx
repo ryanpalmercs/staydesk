@@ -75,6 +75,13 @@ describe('EditReservationModal', () => {
         expect(screen.queryByRole('option', { name: 'Cancelled' })).not.toBeInTheDocument()
     })
 
+    it('has no extras for a checked-in guest; those are added from the reservations list (#525)', async () => {
+        render(<EditReservationModal reservation={{ ...BOOKED, status: 'CHECKED_IN', roomId: 3 }} onSaved={vi.fn()} onClose={vi.fn()} />)
+
+        await screen.findByRole('button', { name: 'Save' })
+        expect(screen.queryByRole('button', { name: 'Add Extras' })).not.toBeInTheDocument()
+    })
+
     it('keeps Save disabled until something changes', async () => {
         render(<EditReservationModal reservation={BOOKED} onSaved={vi.fn()} onClose={vi.fn()} />)
 

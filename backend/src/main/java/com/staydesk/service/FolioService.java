@@ -9,6 +9,7 @@ import com.staydesk.exception.FolioNotFoundException;
 import com.staydesk.exception.ReservationNotFoundException;
 import com.staydesk.model.Extra;
 import com.staydesk.model.Folio;
+import com.staydesk.model.dto.ExtrasQuote;
 import com.staydesk.model.FolioItem;
 import com.staydesk.model.Reservation;
 import com.staydesk.repository.ExtraRepository;
@@ -24,6 +25,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -104,6 +106,46 @@ public class FolioService {
         return subtotal;
     }
 
+    /**
+     * What adding these extras to the folio would cost, line by line (#525). Worked out exactly as
+     * {@link #addExtra} posts them: a per-night extra is posted once per night of the stay, and
+     * each posting is taxed (and rounded) separately.
+     */
+    public ExtrasQuote quoteExtras(int folioId, List<ExtraSelection> selections) {
+        Folio folio = folioRepository.findById(folioId).orElseThrow(FolioNotFoundException::new);
+        return quoteExtras(nightsOnFolio(folio.id()), selections);
+    }
+
+    /** The same, for a stay of {@code nights} that isn't booked yet (a new reservation's extras). */
+    public ExtrasQuote quoteExtras(long nights, List<ExtraSelection> selections) {
+        List<ExtrasQuote.Line> lines = new ArrayList<>();
+        BigDecimal total = BigDecimal.ZERO;
+
+        for (ExtraSelection selection : selections) {
+            Extra extra = extraRepository.findById(selection.extraId()).filter(Extra::active).orElseThrow(ExtraNotFoundException::new);
+            BigDecimal perPosting = extra.price().multiply(BigDecimal.valueOf(selection.quantity()));
+            Long perNight = extra.billingType() == Extra.BillingType.PER_NIGHT ? nights : null;
+            BigDecimal postings = BigDecimal.valueOf(perNight == null ? 1 : perNight);
+
+            BigDecimal subtotal = perPosting.multiply(postings);
+            BigDecimal tax = taxOn(perPosting).multiply(postings);
+            BigDecimal lineTotal = subtotal.add(tax);
+
+            lines.add(new ExtrasQuote.Line(extra.id(), extra.name(), selection.quantity(), extra.price(), perNight, subtotal, tax, lineTotal));
+            total = total.add(lineTotal);
+        }
+
+        return new ExtrasQuote(lines, total);
+    }
+
+    /** The nights of the stay on this folio, which a per-night extra is charged for. */
+    private long nightsOnFolio(int folioId) {
+        Reservation reservation = reservationRepository.findByFolioId(folioId).stream()
+                                                       .findFirst()
+                                                       .orElseThrow(ReservationNotFoundException::new);
+        return ChronoUnit.DAYS.between(reservation.checkInDate(), reservation.checkOutDate());
+    }
+
     @Transactional
     public Folio addExtra(int folioId, int extraId, int quantity) {
         Folio folio = folioRepository.findById(folioId).orElseThrow(FolioNotFoundException::new);
@@ -122,10 +164,7 @@ public class FolioService {
         BigDecimal amount = extra.price().multiply(BigDecimal.valueOf(quantity));
 
         if (extra.billingType() == Extra.BillingType.PER_NIGHT) {
-            Reservation reservation = reservationRepository.findByFolioId(folio.id()).stream()
-                    .findFirst()
-                    .orElseThrow(ReservationNotFoundException::new);
-            long nights = ChronoUnit.DAYS.between(reservation.checkInDate(), reservation.checkOutDate());
+            long nights = nightsOnFolio(folio.id());
 
             for (long i = 0; i < nights; i++) {
                 folio = postCharge(folio, description, amount, extra.id(), quantity);
